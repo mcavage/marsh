@@ -1,9 +1,9 @@
 # The DHI Node.js runtime base plus the Kit VM floor (Docker Engine, which
 # runs this Kit's jobs from this same image), assembled from Debian packages
 # in a -dev build stage (packaging/image-base/assemble-packages.sh).
-FROM dhi.io/node:26-debian13@sha256:6958e0e098f46d5fa7bdeb22fe2386a803431e8d9cd8d7d06d038d48d228faef AS base
+FROM dhi.io/node:26-debian13@sha256:5ce0671dae0571eba5a62d5ef0c6c81d15c3b33ea11673c6852edb14f9f46f5e AS base
 
-FROM dhi.io/debian-base:trixie-dev@sha256:de916b98b4cf1dfb1a82a9aaa466106257d17c7a9cd4fe83a007778d11917c3f AS packages
+FROM dhi.io/debian-base:trixie-dev@sha256:c0157ccf600227f3f7dd2e58136f4b924f32292773284d13496913ca43fd3258 AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
 COPY --from=base /etc/passwd /etc/group /base/etc/
 COPY image-base /tmp/marsh-image-base
