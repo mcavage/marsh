@@ -2,7 +2,7 @@
 # Engine, which runs this Kit's jobs from this same image), the POSIX text
 # tools and python3 (also as `python`), assembled from Debian packages in a -dev build stage
 # (image-base/assemble-packages.sh). The runtime image has no package manager.
-FROM dhi.io/debian-base:trixie@sha256:2701bf4a0eb97d2233a94b031043342d77595152567793db9fc52b591d97773a AS base
+FROM dhi.io/debian-base:trixie@sha256:b213d50bce192b4987e3745194e47a0ecced2a26fb995d6d8aef6359ca2f8ef5 AS base
 
 FROM dhi.io/debian-base:trixie-dev@sha256:de916b98b4cf1dfb1a82a9aaa466106257d17c7a9cd4fe83a007778d11917c3f AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
