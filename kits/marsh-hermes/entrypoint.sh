@@ -41,7 +41,7 @@ fi
 # Per-run instructions: marsh's job context, and the shared-skills rule.
 rule='You run in a marsh sandbox that marsh keeps up to date. `hermes --version` shows your installed release; do not run `hermes update`, which does not apply here.
 Skills you create go to the shared folder that every agent in this marsh home reads. Create them flat, with no category.
-To use other agents or models (a second opinion, parallel work, a different vendor), start them as marsh child jobs as described above, e.g. codex exec, claude -p, pix -p, with fanout or split; do not simulate them yourself.'
+To use other agents or models (a second opinion, parallel work, a different vendor), start them as marsh child jobs as described above, e.g. codex exec, claude -p, pi -p, with fanout or split; do not simulate them yourself.'
 if [ -r /run/marsh/context.md ]; then
   HERMES_EPHEMERAL_SYSTEM_PROMPT="$(cat /run/marsh/context.md)
 

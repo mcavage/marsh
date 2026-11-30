@@ -195,7 +195,6 @@ A pull request that touches one builds and tests it and pushes nothing.
 |---|---|---|
 | `marsh-hermes` | `docker.io/mcavage/marsh-hermes:stable` | [kit-hermes.yml](../.github/workflows/kit-hermes.yml): follows Hermes Agent's releases every six hours |
 | `marsh-tools` | `docker.io/mcavage/marsh-tools:stable` | [kit-tools.yml](../.github/workflows/kit-tools.yml): `gog` and `bamboohr` in one Kit; follows gog's releases every six hours |
-| `marsh-pix` | `docker.io/mcavage/marsh-pix:stable` | [kit-pix.yml](../.github/workflows/kit-pix.yml): follows `marsh-pi:latest` and the Pix content, which stays in [mcavage/pix](https://github.com/mcavage/pix) and is checked out at every run |
 
 ## `marsh-docker-cli`: the docker CLI for any agent image
 
@@ -223,7 +222,7 @@ It is a mixin for `sbx` (`sbx run KIT --kit docker.io/YOU/marsh-docker-cli:1`,
 or `sbx kit add SANDBOX REFERENCE`, which adds it to a sandbox that already
 exists), and a Kit author can list it in a kit set beside an agent.
 
-The packaged agent Kits (`marsh-claude`, `marsh-codex`, `marsh-pi`) and `marsh-shell` do not need it: they already ship the docker CLI (`docker-ce-cli`) and now also the Compose plugin, fetched by `packaging/image-base/docker-compose.sh` (pinned version and SHA-256 per architecture, checked at build; their smoke stage runs `docker --version && docker compose version`). `marsh-pix` and `marsh-hermes` are built on `marsh-pi` and `marsh-shell`, so they pick it up when rebuilt on a newer base.
+The packaged agent Kits (`marsh-claude`, `marsh-codex`, `marsh-pi`) and `marsh-shell` do not need it: they already ship the docker CLI (`docker-ce-cli`) and now also the Compose plugin, fetched by `packaging/image-base/docker-compose.sh` (pinned version and SHA-256 per architecture, checked at build; their smoke stage runs `docker --version && docker compose version`). `marsh-hermes` is built on `marsh-shell`, so it picks it up when rebuilt on a newer base.
 
 **marsh does not apply it to a job's Kit VM by itself.** A marsh job runs in a
 fresh container of the Kit's own image inside the Kit VM, and `sbx kit add`

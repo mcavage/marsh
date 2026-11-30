@@ -64,7 +64,7 @@ its own capability). `marsh status --json` shows it as `model` under
 |---|---|---|
 | `claude` | `["--model", "{{.Model}}"]` | `claude -p PROMPT --model M` |
 | `codex` | `["-m", "{{.Model}}"]` | `codex exec PROMPT -m M` |
-| `pi`, `pix` | `["--model", "{{.Model}}"]`, `services: ["*"]` | `pi -p PROMPT --model M` (`provider/id` works) |
+| `pi` | `["--model", "{{.Model}}"]`, `services: ["*"]` | `pi -p PROMPT --model M` (`provider/id` works) |
 
 An agent that can run any vendor's model (Pi) says so with `services: ["*"]`
 in the same capability's `config` (`["*"]` is the only value accepted).
@@ -74,7 +74,7 @@ for a vendor only where its Kit can reach it. The Kit must allow the vendor's
 API host (`network-policy@1` `runtime.allow`) and have a `credential@1` for
 the vendor's sbx service inject its key for that host (`apiKey.inject`).
 `commands[].reaches` in `marsh status --json` shows, per service, the hosts
-that hold for both. `pi` and `pix` do this for `anthropic`
+that hold for both. `pi` does this for `anthropic`
 (`api.anthropic.com`), `openai` (`api.openai.com`), `google`
 (`generativelanguage.googleapis.com`), `mistral` (`api.mistral.ai`) and `xai`
 (`api.x.ai`): the services `sbx secret ls --global` can hold for a model
@@ -253,7 +253,7 @@ option: for each credential service the Kit declares (`credential@1`) that
 `sbx secret ls --global` shows as stored, marsh picks that vendor's newest
 model in each class from the snapshot. When several agents reach the same
 vendor, it prefers the vendor's own agent, meaning the one that reaches only
-that vendor. A multi-provider agent (`pi`, `pix`) is the last resort for
+that vendor. A multi-provider agent (`pi`) is the last resort for
 each vendor that has no agent of its own, and takes the provider-qualified id
 (`openai/gpt-6.1-terra`; the vendor name is the provider name). It counts only
 where its Kit reaches the vendor's API host (see above). With keys for

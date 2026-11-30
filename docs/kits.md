@@ -22,17 +22,16 @@ themselves; see [Updates](#updates).
 | `codex` | `marsh-codex` | OpenAI Codex CLI, and its ACP adapter |
 | `pi` | `marsh-pi` | The Pi coding agent, and its ACP adapter |
 | `shell` | `marsh-shell` | A plain `/bin/sh`, with no credentials |
-| `pix` | `marsh-pix` | Upstream Pi with public skills, orchestrated by marsh |
 | `hermes` | `marsh-hermes` | Hermes Agent, sharing the marsh home's skills folder |
 
 Releases pin the first four images by digest
 (`docker.io/mcavage/marsh-*@sha256:...`); the list is in the installed
-`libexec/marsh/commands.json`. `pix` and `hermes` follow their `:stable` tag:
-a release build adds each one shortly after the daemon first starts, which
+`libexec/marsh/commands.json`. `hermes` follows its `:stable` tag:
+a release build adds it shortly after the daemon first starts, which
 needs the network. Until then the name is not there yet; a problem shows in
-`marsh status`. If you already have your own command with one of these names,
-marsh leaves it alone. `marsh kit uninstall pix` removes it for good, until you
-run `marsh kit install pix` again.
+`marsh status`. If you already have your own command with that name,
+marsh leaves it alone. `marsh kit uninstall hermes` removes it for good, until you
+run `marsh kit install hermes` again.
 
 A foreground call that boots a Kit VM prints `[starting NAME worker VM…]`.
 To prepare VMs before the prompt, start marsh with `marsh --load KIT,...` or
@@ -122,8 +121,8 @@ are doing, and an offline check is reported only in `marsh status`.
 - To update right now, run `marsh stop` when nothing is running, then use
   marsh again.
 - To turn updates off for a `MARSH_HOME`, run `marsh config auto-update off`,
-  or start the daemon with `MARSH_AUTO_UPDATE=0`. That also stops `pix` and
-  `hermes` from being added.
+  or start the daemon with `MARSH_AUTO_UPDATE=0`. That also stops `hermes`
+  from being added.
 
 A command you installed by digest never changes, and neither does a packaged
 command you pointed at a different image or a Kit folder in `commands.json`.
@@ -265,14 +264,12 @@ never the tag, so the command runs exactly that image until an
 [update](#updates) moves it to a newer one. You can also install a digest
 (`REPOSITORY@sha256:DIGEST`); such a command never changes. The shell you run
 it from sees the name immediately; other open shells see it once reopened. An
-existing name, including a packaged one, is refused. `marsh kit install pix`
-or `marsh kit install hermes`, with no reference, installs that Kit right
-away.
+existing name, including a packaged one, is refused. `marsh kit install hermes`,
+with no reference, installs that Kit right away.
 
 ### Removing a command
 
-`marsh kit uninstall NAME` removes a command you installed, including `pix`
-or `hermes`. For a packaged command that was updated, it returns to the
+`marsh kit uninstall NAME` removes a command you installed, including `hermes`. For a packaged command that was updated, it returns to the
 version your marsh shipped. Running jobs of the command do not hold it back;
 they finish on the old Kit ([Changes while jobs run](#changes-while-jobs-run)).
 
@@ -394,16 +391,16 @@ your skills and instructions, then combine it with the agent in a
 # syntax=docker/sandbox-kit:3
 schemaVersion: "3"
 kind: set
-displayName: Team Pix
+displayName: Team Pi
 kits:
-  - ref: docker.io/mcavage/marsh-pix
+  - ref: docker.io/mcavage/marsh-pi
     digest: sha256:…
-  - ref: registry.example.com/team/pix-skills
+  - ref: registry.example.com/team/skills
     digest: sha256:…
 ```
 
 Publish the set with Docker Buildx and install it like any other Kit
-(`marsh kit install team-pix registry.example.com/team/pix:stable`). Each job
+(`marsh kit install team-pi registry.example.com/team/pi:stable`). Each job
 receives what the set declares:
 
 - **Instructions** (`agent-context`) are added to `/run/marsh/context.md`.

@@ -20,7 +20,7 @@ set up too) and check, over stdio:
 
 A Kit whose prompt setup changes the adapter's own configuration (codex:
 CODEX_CONFIG) is also started once without it, as a real job starts it.
-marsh's own agent Kits (claude, codex, pi, pix) fail if they declare no ACP
+marsh's own agent Kits (claude, codex, pi) fail if they declare no ACP
 adapter; other Kits without one are skipped.
 
 The Kit's credential modes are set as if the host had bound a key
@@ -88,9 +88,9 @@ REPLY = "ok"
 # replaces with the real key (kits/*/marsh-entrypoint.sh, acp-entrypoint.sh).
 SENTINELS = {"claude": ("x-api-key", "proxy-managed"), "codex": ("authorization", "Bearer proxy-managed")}
 # Command names of marsh's own agent Kits: each must declare an ACP adapter.
-AGENT_KITS = ("claude", "codex", "pi", "pix")
+AGENT_KITS = ("claude", "codex", "pi")
 # Pi-based agents: their Pi agent directory under the selected home.
-PI_AGENT_DIRECTORIES = {"pi": ".pi/agent", "pix": ".pix-agent/agent"}
+PI_AGENT_DIRECTORIES = {"pi": ".pi/agent"}
 
 # `marsh task-mcp` as the Kits see it in a job: `--help` succeeds and the
 # server answers MCP with marsh's three task tools (it runs no task).

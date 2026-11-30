@@ -1192,7 +1192,7 @@ mod tests {
         let unknown = parse(strings(&["marsh", "kit", "install", "nope"]))
             .unwrap_err()
             .to_string();
-        assert!(unknown.contains("known: hermes, pix"), "{unknown}");
+        assert!(unknown.contains("known: hermes"), "{unknown}");
     }
 
     #[test]

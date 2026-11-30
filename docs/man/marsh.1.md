@@ -207,7 +207,7 @@ they do with Bash. After **-c** or **--**, marsh interprets nothing.
 **config auto-update** [**on**|**off**]
 : Set, or with no value print, whether Kits that follow a tag update
   themselves in this **MARSH_HOME** (when the daemon starts, then hourly), and
-  whether a release build adds **pix** and **hermes** by itself. The default
+  whether a release build adds **hermes** by itself. The default
   is **on**. To update now, run **marsh stop** when idle, then marsh again.
 
 **config open-urls** [**on**|**off**]
@@ -294,10 +294,10 @@ they do with Bash. After **-c** or **--**, marsh interprets nothing.
 **kit install** *NAME* [*REPOSITORY*:*TAG*|*REPOSITORY*@sha256:*DIGEST*]
 : Register a published Kit under *NAME* in this scope. A tag is resolved to its
   digest now; only that digest runs. Without a reference, *NAME* must be a Kit
-  marsh knows by name: **hermes** or **pix**.
+  marsh knows by name: **hermes**.
 
 **kit uninstall** *NAME*
-: Remove a Kit added with **kit install** (a removed **pix** or **hermes**
+: Remove a Kit added with **kit install** (a removed **hermes**
   is not added again until installed), or return an updated packaged command
   to the version this marsh shipped.
 
@@ -577,7 +577,7 @@ See https://runmar.sh/docs/acp.html.
 
 **MARSH_AUTO_UPDATE**
 : **0** (or **off**) when the daemon starts turns off automatic Kit
-  updates and the adding of **pix** and **hermes**, as
+  updates and the adding of **hermes**, as
   **marsh config auto-update off** does.
 
 **MARSH_OPEN_URLS**

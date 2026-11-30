@@ -136,7 +136,7 @@ status` says so, and `marsh restart` (when idle) uses it. Meanwhile `marsh statu
 the running daemon. The new daemon starts as after any restart: it keeps the
 VMs this home owns and reconciles them.
 
-The commands (`claude`, `codex`, `pi`, `shell`, `pix`, `hermes`, and Kits you
+The commands (`claude`, `codex`, `pi`, `shell`, `hermes`, and Kits you
 installed from a tag) move to newer images by themselves: marsh checks each
 time its daemon starts and once an hour, and switches a command at once (its
 running jobs finish on the previous image). The next time you use an updated command, marsh prints one line

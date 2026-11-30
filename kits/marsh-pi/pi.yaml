@@ -112,6 +112,12 @@ capabilities:
       args: ["--mode", "json"]
       parser: pi-jsonl
 
+  # Where Pi reads shared skills, so the host's store reaches it.
+  - type: com.docker.sandbox/agent-skills@1
+    optional: true
+    config:
+      path: /home/agent/.agents/skills
+
   - type: com.docker.sandbox/agent-context@1
     config:
       filename: AGENTS.md
