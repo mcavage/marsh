@@ -140,4 +140,29 @@ const waits = [
 for (const [dep, packageFile, expected] of waits) {
   assert.equal(await age(dep, packageFile), expected, `${dep.depName} (not a trusted vendor) must wait ${expected}`);
 }
+// Lockfile-less acceptance fixtures must not share a group with kits/marsh-pi,
+// or Renovate strips shared transitive packages (such as @types/node) from
+// kits/marsh-pi/package-lock.json.
+const piPolicy = await applyPackageRules({
+  depName: 'undici', packageName: 'undici', datasource: 'npm', manager: 'npm', updateType: 'minor',
+  packageFile: 'kits/marsh-pi/package.json', packageRules: config.packageRules,
+});
+const fixturePolicy = await applyPackageRules({
+  depName: '@types/node', packageName: '@types/node', datasource: 'npm', manager: 'npm', updateType: 'patch',
+  packageFile: 'tests/acceptance/services/fixtures/uat-app-a/package.json', packageRules: config.packageRules,
+});
+assert.ok(piPolicy.groupName && fixturePolicy.groupName, 'Both npm groups must be named');
+assert.notEqual(piPolicy.groupName, fixturePolicy.groupName,
+  'Acceptance fixtures must not share a Renovate group with kits/marsh-pi');
+// Docker Compose's post-upgrade sync command must be allowed by .github/renovate-global.js.
+const composePolicy = await applyPackageRules({
+  ...compose[0], packageName: compose[0].packageName ?? compose[0].depName,
+  manager: 'custom.regex', packageFile: engineDockerfile, packageRules: config.packageRules,
+});
+const globalConfig = require(new URL('./.github/renovate-global.js', `file://${process.cwd()}/`).pathname);
+assert.ok(composePolicy.postUpgradeTasks?.commands?.length, 'Docker Compose rule must declare postUpgradeTasks');
+for (const cmd of composePolicy.postUpgradeTasks.commands) {
+  assert.ok((globalConfig.allowedCommands ?? []).some(pattern => new RegExp(pattern).test(cmd)),
+    `postUpgradeTasks command ${cmd} must match allowedCommands in .github/renovate-global.js`);
+}
 console.log('Renovate dependency policy passed');

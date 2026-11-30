@@ -175,19 +175,28 @@
     {
       // The engine's pin is the one Compose version. The Kits fetch the same
       // version as Compose's release binary, pinned by SHA-256
-      // (packaging/image-base/docker-compose.sh, kits/marsh-docker-cli), which
-      // no manager here can update, and tests/release/test_compose_pins.py
-      // fails until they match. Kept out of "DHI inputs" so a new Compose
-      // release waiting for those copies does not hold back the DHI base and
-      // the other apt pins; a new package revision of the same version passes
-      // and merges on its own.
-      description: "The services engine's Compose plugin: one PR, finished by hand when the version moves",
+      // (packaging/image-base/docker-compose.sh, kits/marsh-docker-cli), and
+      // tests/release/test_compose_pins.py requires every copy and digest to
+      // match. Kept out of "DHI inputs" so a new Compose release waiting on
+      // upstream's release assets does not hold back DHI base and apt pins;
+      // scripts/sync-compose-pins.mjs updates the copies when the version moves
+      // (permitted in .github/renovate-global.js) and is a no-op on revision bumps.
+      description: "The services engine's Compose plugin: synced with upstream's release digests in one PR",
       matchDatasources: ["deb"],
       matchPackageNames: ["docker-compose-plugin"],
       groupName: "Docker Compose",
-      prBodyNotes: [
-        "If the upstream version moved, CI fails until every copy follows it: set `COMPOSE_VERSION` and both SHA-256 digests (from the release's `docker-compose-linux-{aarch64,x86_64}.sha256`) in `packaging/image-base/docker-compose.sh` and `kits/marsh-docker-cli/marsh-docker-cli.dockerfile`, append the release's two `VERSION ASSET SHA256` lines to `tests/release/compose-release-digests.txt`, then the version in `kits/marsh-docker-cli/marsh-docker-cli.yaml`, `kits/README.md` and `COMPOSE_FALLBACK_VERSION` in `crates/marsh-services/src/restore.rs` (`python3 tests/release/test_compose_pins.py`).",
-      ],
+      postUpgradeTasks: {
+        commands: ["node scripts/sync-compose-pins.mjs"],
+        fileFilters: [
+          "packaging/image-base/docker-compose.sh",
+          "kits/marsh-docker-cli/marsh-docker-cli.dockerfile",
+          "kits/marsh-docker-cli/marsh-docker-cli.yaml",
+          "kits/README.md",
+          "crates/marsh-services/src/restore.rs",
+          "tests/release/compose-release-digests.txt",
+        ],
+        executionMode: "branch",
+      },
     },
     {
       description: "Agent CLI releases",
@@ -222,6 +231,18 @@
       ],
       matchUpdateTypes: ["minor", "patch"],
       groupName: "libraries (minor and patch)",
+      schedule: ["before 6am on monday"],
+    },
+    {
+      // Lockfile-less acceptance fixtures (e.g. uat-app-a) produce npm upgrades
+      // without `lockFiles`; grouped with kits/marsh-pi they cause Renovate's
+      // writeExistingFiles() to strip matching packages (such as @types/node)
+      // from kits/marsh-pi/package-lock.json.
+      description: "Acceptance test fixtures (npm): kept separate from Kit and crate libraries",
+      matchManagers: ["npm"],
+      matchFileNames: ["tests/acceptance/**"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "acceptance fixtures (npm)",
       schedule: ["before 6am on monday"],
     },
     {

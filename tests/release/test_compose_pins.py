@@ -43,7 +43,7 @@ VERSION_LITERAL = re.compile(r'"v?\d+\.\d+\.\d+(?![.\d])[^"]*"')
 MENTIONS = re.compile(
     r"docker-compose-plugin[=@]|COMPOSE_VERSION=|docker/compose/releases/download/"
     r"|compose.{0,32}\bv?\d+\.\d+\.\d+\b|\bv?\d+\.\d+\.\d+\b.{0,32}compose", re.IGNORECASE)
-SKIP = ("vendor/", "tests/release/test_compose_pins.py")
+SKIP = ("vendor/", "tests/release/test_compose_pins.py", "tests/release/test_sync_compose_pins.py", "scripts/sync-compose-pins.mjs")
 # Files that mention a Compose version without pinning ours.
 RECORDS = {
     # Requests recorded from a Compose client (User-Agent compose/vX.Y.Z).
