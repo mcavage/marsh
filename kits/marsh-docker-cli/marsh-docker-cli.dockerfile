@@ -7,16 +7,16 @@
 FROM debian:trixie-slim AS build
 ARG TARGETARCH
 ARG DOCKER_VERSION=29.9.3
-ARG COMPOSE_VERSION=5.8.0
+ARG COMPOSE_VERSION=5.8.1
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
 RUN set -eu; \
     case "$TARGETARCH" in \
       arm64) arch=aarch64; \
              docker_sha=1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2; \
-             compose_sha=1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3 ;; \
+             compose_sha=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce ;; \
       amd64) arch=x86_64; \
              docker_sha=3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973; \
-             compose_sha=b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6 ;; \
+             compose_sha=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359 ;; \
       *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     plugins=/out/usr/local/lib/docker/cli-plugins; \

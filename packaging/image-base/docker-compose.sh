@@ -13,10 +13,10 @@
 # copy follow it. To move the pin, change the version and both digests together,
 # and append the release's two digests to tests/release/compose-release-digests.txt.
 set -eu
-COMPOSE_VERSION=5.8.0
+COMPOSE_VERSION=5.8.1
 case "${TARGETARCH:?TARGETARCH is not set}" in
-  arm64) arch=aarch64; sha=1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3 ;;
-  amd64) arch=x86_64; sha=b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6 ;;
+  arm64) arch=aarch64; sha=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce ;;
+  amd64) arch=x86_64; sha=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359 ;;
   *) echo "docker-compose.sh: unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;;
 esac
 plugins="$1/lib/docker/cli-plugins"
