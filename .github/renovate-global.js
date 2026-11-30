@@ -20,5 +20,6 @@ module.exports = {
   repositories: ['mcavage/marsh'],
   onboarding: false,
   requireConfig: 'required',
+  allowedCommands: ['^node scripts/sync-compose-pins\\.mjs$'],
   hostRules,
 };

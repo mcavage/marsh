@@ -220,11 +220,11 @@ updates through normal CI and merges passing PRs automatically. A new release
 waits 3 days (6 hours for the Kits' ACP adapters and Pi) before Renovate
 proposes it, except from the trusted vendors Docker, DHI, Anthropic and OpenAI,
 whose releases are taken at once (the list is in
-[build inputs](docs/design/supply-chain.md#keeping-pins-current)). A new Docker
-Compose version is the exception: Renovate moves the services engine's
-`docker-compose-plugin` pin in its own PR, which fails
-`tests/release/test_compose_pins.py` until you move the SHA-256-pinned copies
-the Kits fetch (the PR's note lists them). There is no
+[build inputs](docs/design/supply-chain.md#keeping-pins-current)). When Docker
+Compose moves upstream, Renovate updates the services engine's
+`docker-compose-plugin` pin in its own PR and runs
+`scripts/sync-compose-pins.mjs` to move the SHA-256-pinned Kit copies and
+digests together (`tests/release/test_compose_pins.py`). There is no
 checksum/notice-record refresh or generated license-delta approval step.
 See [build inputs](docs/design/supply-chain.md).
 
