@@ -3,10 +3,7 @@
 //! installed from a tag. `marsh kit install NAME REF` always wins.
 
 /// `(name, REPOSITORY:TAG)`, sorted by name.
-pub const BUILTIN_KITS: &[(&str, &str)] = &[
-    ("hermes", "docker.io/mcavage/marsh-hermes:stable"),
-    ("pix", "docker.io/mcavage/marsh-pix:stable"),
-];
+pub const BUILTIN_KITS: &[(&str, &str)] = &[("hermes", "docker.io/mcavage/marsh-hermes:stable")];
 
 /// Where marsh publishes its packaged Kits: `kits/marsh-claude` is
 /// `docker.io/mcavage/marsh-claude`.
@@ -33,7 +30,7 @@ pub fn reference(name: &str) -> Option<&'static str> {
         .map(|(_, reference)| *reference)
 }
 
-/// `hermes, pix`, for messages.
+/// `hermes`, for messages.
 #[must_use]
 pub fn names() -> String {
     BUILTIN_KITS
@@ -55,8 +52,11 @@ mod tests {
             assert_eq!(KitTag::parse(reference).unwrap().to_string(), *reference);
         }
         assert!(BUILTIN_KITS.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        assert_eq!(reference("pix"), Some("docker.io/mcavage/marsh-pix:stable"));
+        assert_eq!(
+            reference("hermes"),
+            Some("docker.io/mcavage/marsh-hermes:stable")
+        );
         assert_eq!(reference("nope"), None);
-        assert_eq!(names(), "hermes, pix");
+        assert_eq!(names(), "hermes");
     }
 }

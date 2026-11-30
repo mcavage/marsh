@@ -212,18 +212,16 @@ class KitAcpSmoke(unittest.TestCase):
         self.image("reg/claude@sha256:1", "claude")
         self.image("reg/codex@sha256:2", "codex")
         self.image("reg/pi@sha256:3", "pi")
-        self.image("reg/pix@sha256:4", "pix", command=["/usr/local/bin/marsh-pix", "--acp"])
         commands = self.root / "commands.json"
         commands.write_text(json.dumps({"claude": "reg/claude@sha256:1", "codex": "reg/codex@sha256:2",
-                                        "pi": "reg/pi@sha256:3", "pix": "reg/pix@sha256:4"}))
+                                        "pi": "reg/pi@sha256:3"}))
         result = self.smoke("--commands", str(commands))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("ok claude: initialize, session/new, session/prompt (end_turn, x-api-key sentinel)",
                       result.stdout)
         self.assertIn("ok codex: initialize and session/new without CODEX_CONFIG, initialize, session/new, "
                       "session/prompt (end_turn, authorization sentinel)", result.stdout)
-        for name in ("pi", "pix"):
-            self.assertIn(f"ok {name}: initialize, session/new, session/prompt (end_turn)", result.stdout)
+        self.assertIn("ok pi: initialize, session/new, session/prompt (end_turn)", result.stdout)
 
     def test_the_adapter_runs_the_way_a_marsh_acp_job_runs_it(self):
         self.image("reg/codex@sha256:2", "codex", command=["/usr/local/bin/marsh-codex", "--acp", "--x"])
@@ -368,11 +366,11 @@ class KitAcpSmoke(unittest.TestCase):
         self.assertEqual(len(self.runs()), 1)
 
     def test_a_packaged_agent_kit_without_an_acp_adapter_fails(self):
-        for name in ("claude", "codex", "pi", "pix"):
+        for name in ("claude", "codex", "pi"):
             self.image(f"reg/{name}@sha256:1", None)
-        result = self.smoke(*(f"{name}=reg/{name}@sha256:1" for name in ("claude", "codex", "pi", "pix")))
+        result = self.smoke(*(f"{name}=reg/{name}@sha256:1" for name in ("claude", "codex", "pi")))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        for name in ("claude", "codex", "pi", "pix"):
+        for name in ("claude", "codex", "pi"):
             self.assertIn(f"FAILED {name}: marsh's {name} Kit declares no ACP adapter", result.stdout)
 
     @unittest.skipIf(yaml is None, "needs PyYAML (make test-tools runs this under the publisher venv)")

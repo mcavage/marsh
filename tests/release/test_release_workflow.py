@@ -480,7 +480,7 @@ class PublishingSecrets(unittest.TestCase):
                     got = group(str(environment), {"github.event_name": event})
                     want = "" if event == "pull_request" else "release"
                     self.assertEqual(got, want, f"{path.name} job {name} on {event}")
-        self.assertGreaterEqual(seen, 6)
+        self.assertGreaterEqual(seen, 5)
 
     def test_pruning_uses_the_release_environments_token(self):
         data = load("prune-nightlies.yml")

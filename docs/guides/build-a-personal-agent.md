@@ -220,8 +220,8 @@ runs them and holds their credentials. See
 
 - marsh's own [`claude`, `codex` and `pi` Kits](https://github.com/mcavage/marsh/tree/main/kits):
   small entrypoints, each passing `context.md` to its agent its own way.
-- [Pix](https://github.com/mcavage/pix/tree/main/marsh): Pi with a skills
-  library, themes and a status display. A larger example of the same steps.
+- [`marsh-hermes`](https://github.com/mcavage/marsh/tree/main/kits/marsh-hermes):
+  a third-party agent packaged as a marsh Kit.
 
 ## Before you share it
 

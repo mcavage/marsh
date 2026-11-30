@@ -33,7 +33,7 @@ on      Write $MARSH_HOME/peer-review.d/marsh.yaml with `enabled: true` and
         the reviewers marsh can detect: each registered agent whose Kit
         declares a model option, for each vendor it can reach whose key
         `sbx secret ls` shows, that vendor's newest model in each class. A
-        multi-provider agent (Pi, pix) is used for a vendor with no agent of
+        multi-provider agent (Pi) is used for a vendor with no agent of
         its own, with the id `vendor/model`.
 off     Set `enabled: false` in marsh.yaml (off in any drop-in is off).
 

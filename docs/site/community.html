@@ -89,27 +89,28 @@
 
   <section class="section" aria-labelledby="example-h">
     <div class="wrap">
-      <h2 id="example-h">Example: Pix</h2>
-      <p class="lede">Pix is a coding and work agent that runs on marsh, next to the packaged
-      <code>pi</code>. It's built in two layers.</p>
+      <h2 id="example-h">Example: shared skills and work tools</h2>
+      <p class="lede">Combine the packaged agents (<code>claude</code>, <code>codex</code>,
+      <code>pi</code>) with portable skills and isolated tool Kits.</p>
       <div class="share">
         <div class="share-item">
-          <h3>Public Kit</h3>
-          <p>Upstream Pi plus public skills, role prompts and themes, published as
-          <code>docker.io/mcavage/marsh-pix</code>.
-          <a href="https://github.com/mcavage/pix/tree/main/marsh">Source and install</a>.</p>
+          <h3>Portable skills</h3>
+          <p>Keep public or team skills in a plain Git repository and install them with
+          <code>sbx skills add</code> (for example
+          <a href="https://github.com/mcavage/pix">mcavage/pix</a>). Every agent reads them
+          from the shared Docker Sandboxes skills store.</p>
         </div>
         <div class="share-item">
-          <h3>Private layer</h3>
-          <p>A second Kit built <code>FROM</code> the public image adds an organization's own
-          skills. Work tools (mail, documents, the staff directory, the data warehouse) are
-          small CLIs published as typed MCP tools; SBX injects their keys, so the agent never
-          holds them.</p>
+          <h3>Isolated work tools</h3>
+          <p>Work tools (mail, documents, the staff directory) run in their own Kit VM
+          (<code>docker.io/mcavage/marsh-tools:stable</code>) so SBX injects their keys there
+          and no agent VM ever holds them.</p>
         </div>
         <div class="share-item">
           <h3>Orchestration</h3>
-          <p>No custom subagent runner: a skill teaches the agent marsh's fanout/collect and
-          split/join.</p>
+          <p>No custom subagent runner: agents delegate through marsh's built-in
+          <code>task</code> tool, <code>fanout</code>/<code>collect</code> and
+          <code>split</code>/<code>join</code>.</p>
         </div>
       </div>
       <p class="note">To build your own, see

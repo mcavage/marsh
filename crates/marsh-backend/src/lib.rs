@@ -11709,8 +11709,6 @@ mod kit_lifecycle_callers {
         let home = tempfile::tempdir().unwrap();
         let registry = Registry::new(OLD, Some(1));
         hermes_answers(&registry, Some(HERMES));
-        // The fixture's own `pix` (example/pix, following its tag) is the
-        // user's: the known `pix` must not replace it.
         let backend = automatic(
             daemon(home.path(), &registry, None, Some("latest")),
             home.path(),
@@ -11734,18 +11732,58 @@ mod kit_lifecycle_callers {
             sources["hermes"].to_string(),
             "docker.io/mcavage/marsh-hermes:stable"
         );
-        assert_eq!(sources["pix"].to_string(), "docker.io/example/pix:stable");
+        // No VM is prepared for an added Kit: the first call starts one.
+        assert_eq!(registry.calls("create"), 0);
+
+        // A user's own `hermes` (example/hermes) is never replaced by the known Kit.
+        let user_hermes = "docker.io/example/hermes@sha256:7777777777777777777777777777777777777777777777777777777777777777";
+        let own_home = tempfile::tempdir().unwrap();
+        let own_registry = Registry::new(OLD, Some(1));
+        hermes_answers(&own_registry, Some(HERMES));
+        own_registry.tags.lock().unwrap().insert(
+            "docker.io/example/hermes:stable".into(),
+            Some(user_hermes.into()),
+        );
+        let own_commands = BTreeMap::from([("hermes".to_owned(), kit(user_hermes))]);
+        let own_template = tests::backend_for_kit_identity(own_home.path(), own_commands.clone());
+        fs::create_dir_all(&own_template.config.control_home).unwrap();
+        fs::write(
+            own_template.config.control_home.join("commands.json"),
+            serde_json::to_vec(&BTreeMap::from([("hermes", user_hermes)])).unwrap(),
+        )
+        .unwrap();
+        kit_lifecycle::write_sources(
+            &own_template.config.control_home,
+            &BTreeMap::from([(
+                "hermes".to_owned(),
+                KitTag::parse("example/hermes:stable").unwrap(),
+            )]),
+        )
+        .unwrap();
+        let own_backend = automatic(
+            StockDaemonBackend::new(
+                Arc::new(StockSbx::new("sbx", own_registry.clone())),
+                own_commands,
+                own_template.config,
+            )
+            .with_packaged(BTreeMap::new(), Some("latest".to_owned())),
+            own_home.path(),
+            None,
+        );
+        own_backend.auto_update_pass(&DaemonStore::new(own_home.path()), DAY);
         assert_eq!(
-            backend.registered_kit("pix").unwrap().workload.identity(),
-            OLD
+            own_backend
+                .registered_kit("hermes")
+                .unwrap()
+                .workload
+                .identity(),
+            user_hermes
         );
         assert_eq!(
-            registry.calls("docker.io/mcavage/marsh-pix:stable"),
+            own_registry.calls("docker.io/mcavage/marsh-hermes:stable"),
             0,
             "a user's own name is never looked up as the known Kit"
         );
-        // No VM is prepared for an added Kit: the first call starts one.
-        assert_eq!(registry.calls("create"), 0);
     }
 
     #[test]

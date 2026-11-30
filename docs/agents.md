@@ -48,13 +48,13 @@ so that delegation goes through marsh:
 |---|---|---|
 | `claude` | `--mcp-config` (`alwaysLoad`, so `mcp__marsh__task` is offered every turn); `mcp__marsh__task`, `mcp__marsh__task_output` and `mcp__marsh__task_apply` in `permissions.allow`, so no permission mode asks for them | `Agent` and `Workflow` in `permissions.deny` (`--settings`), and a `PreToolUse` hook that refuses them with "use mcp__marsh__task" |
 | `codex` | `-c mcp_servers.marsh...` (CLI); the ACP session's MCP servers (ACP); `approval_mode = "approve"` for exactly `task`, `task_output` and `task_apply`, so they never ask for approval | `agents.enabled = false`, `features.multi_agent = false` and `features.multi_agent_v2 = false` (V2 ignores `agents.enabled`) |
-| `pi`, `pix` | Pi's `registerMcpServer` from a Kit extension, tools declared directly (Pi has no tool approval prompts) | none to turn off |
+| `pi` | Pi's `registerMcpServer` from a Kit extension, tools declared directly (Pi has no tool approval prompts) | none to turn off |
 
 Each Kit does this only when the job's marsh has `task-mcp`. In ACP mode the
 name `marsh` is then reserved for this server: the Kits' ACP proxy drops a
 client-supplied MCP server named `marsh` from every session, so no other
-server inherits these approvals. `pi` and `pix`
-also declare their prompt verbs (`pi -p`), so the tool can start them.
+server inherits these approvals. `pi`
+also declares its prompt verbs (`pi -p`), so the tool can start it.
 
 `task` takes:
 
@@ -122,7 +122,7 @@ words that make the agent report usage and the parser that reads its stdout:
 |---|---|---|---|
 | `claude` | `--output-format json` | `claude-json` | The `result` object: `modelUsage` for each model (else `usage`), `total_cost_usd`. Its `result` is the final message. |
 | `codex` | `--json` | `codex-jsonl` | Each `turn.completed` event's `usage`. The last `agent_message` item is the final message. Codex reports no cost. |
-| `pi`, `pix` | `--mode json` | `pi-jsonl` | Each assistant `message_end`: its `usage` and `usage.cost.total`, and its `model`. The last assistant text is the final message. |
+| `pi` | `--mode json` | `pi-jsonl` | Each assistant `message_end`: its `usage` and `usage.cost.total`, and its `model`. The last assistant text is the final message. |
 
 The task tool adds the words and starts the child with `marsh run --usage
 PARSER` (`marsh split --usage PARSER` for `"copy"`). The daemon reads the

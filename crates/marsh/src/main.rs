@@ -244,8 +244,8 @@ const KIT_HELP: &str = "Usage: marsh kit install NAME [REPOSITORY:TAG|REPOSITORY
 install  Install and prepare a published Kit as NAME in this daemon scope. A tag
          is resolved to its digest now; marsh runs only that digest and
          updates it from the tag later. Without a reference, NAME must be a
-         Kit marsh knows: hermes or pix (on a release build those appear by
-         themselves).
+         Kit marsh knows: hermes (on a release build it appears by
+         itself).
 uninstall
          Remove a Kit added with `marsh kit install` (a known Kit stays removed
          until you install it again), or return an updated packaged command to
