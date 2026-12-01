@@ -303,6 +303,33 @@ pub struct RecordedVm {
     pub last_used_at: Option<String>,
 }
 
+/// One image in stock SBX's local image store, as `sbx df --json` lists it
+/// ([`StockSbx::list_images`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StockImage {
+    /// Immutable image digest (`sha256:<64 hex>`).
+    pub id: String,
+    /// References stock SBX lists on this image (`repo@sha256:...`,
+    /// `docker.io/library/sandbox-kit-assembled:...`, etc.).
+    pub names: Vec<String>,
+    /// Containers (running or stopped) referencing this image.
+    pub containers: u64,
+    /// Total expanded size in bytes.
+    pub size: u64,
+    /// Unique bytes reclaimed by removing this image alone.
+    pub unique_size: u64,
+    /// RFC 3339 timestamp when stock SBX imported or pulled this image.
+    pub created_at: Option<String>,
+}
+
+/// Entries and bytes removed (or planned in a dry run) from marsh's local Kit
+/// image archive cache (`kit-images`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CachePruneReport {
+    pub entries: usize,
+    pub bytes: u64,
+}
+
 /// What [`StockSbx::stop_idle_kit_vm`] found.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KitVmStop {
@@ -2456,6 +2483,101 @@ impl StockSbx {
     #[must_use]
     pub fn recorded_vm_name(&self, purpose: VmPurpose, key: &str) -> Option<String> {
         self.ownership.lookup(purpose, key)
+    }
+
+    /// Every `(purpose, key)` currently in this daemon's ownership map,
+    /// including intents whose `sbx create` has not landed yet.
+    #[must_use]
+    pub fn recorded_ownership_keys(&self) -> Vec<(VmPurpose, String)> {
+        self.ownership
+            .recorded()
+            .into_iter()
+            .map(|(_, purpose, key)| (purpose, key))
+            .collect()
+    }
+
+    /// Lists images in stock SBX's local store via `sbx df --json`.
+    /// Returns `Ok(None)` when the installed stock `sbx` does not support `df`.
+    ///
+    /// # Errors
+    /// Fails when `sbx df --json` errors for a reason other than an unsupported
+    /// subcommand/flag, or returns unreadable JSON.
+    pub fn list_images(&self) -> Result<Option<Vec<StockImage>>, SbxError> {
+        let output = self.run_bounded_os(
+            "list stock SBX images",
+            self.preparation_timeouts.sbx,
+            ["df", "--json"],
+        )?;
+        if !output.succeeded() {
+            if df_unsupported(&output) {
+                return Ok(None);
+            }
+            return Self::require_success("list stock SBX images", output).map(|()| None);
+        }
+        parse_df_images(&output.stdout).map(Some)
+    }
+
+    /// Removes one unused image from stock SBX's local image store by exact
+    /// `sha256:` digest. Re-lists via `sbx df --json` right before removing
+    /// and refuses if any container (running or stopped) references it.
+    /// Returns `Ok(true)` when removed, `Ok(false)` when already absent.
+    ///
+    /// # Errors
+    /// Fails on an invalid image ID, if a container now references the image
+    /// (`SbxError::ActiveWorkerState`), or if stock `sbx` fails to remove it.
+    pub fn remove_unused_image(&self, id: &str, deadline: Instant) -> Result<bool, SbxError> {
+        if !valid_image_id(id) {
+            return Err(SbxError::InvalidIdentifier(id.to_owned()));
+        }
+        let Some(images) = self.list_images()? else {
+            return Ok(false);
+        };
+        let Some(image) = images.iter().find(|image| image.id == id) else {
+            return Ok(false);
+        };
+        if image.containers > 0 {
+            return Err(SbxError::ActiveWorkerState(id.to_owned()));
+        }
+        let timeout = self.lifecycle_timeout(deadline, "remove unused image")?;
+        let output = self.run_bounded_os(
+            "remove unused image",
+            timeout,
+            ["template", "rm", "--force", id],
+        )?;
+        if !output.succeeded() {
+            if image_not_found(&output) {
+                return Ok(false);
+            }
+            Self::require_success("remove unused image", output)?;
+        }
+        Ok(true)
+    }
+
+    /// Prunes superseded entries from marsh's local Kit image archive cache
+    /// (`kit-images`). Only entries matching `known_repos` (for published Kits)
+    /// or `known_images` (for local Kit builds), whose digest is not in
+    /// `keep_digests` and whose record is older than `grace`, are removed.
+    #[must_use]
+    pub fn prune_superseded_kit_image_cache(
+        &self,
+        known_repos: &BTreeSet<String>,
+        known_images: &BTreeSet<String>,
+        keep_digests: &BTreeSet<String>,
+        grace: Duration,
+        dry_run: bool,
+    ) -> CachePruneReport {
+        let Some(directory) = self.kit_image_cache.as_deref() else {
+            return CachePruneReport::default();
+        };
+        prune_superseded_kit_image_cache_at(
+            directory,
+            known_repos,
+            known_images,
+            keep_digests,
+            grace,
+            SystemTime::now(),
+            dry_run,
+        )
     }
 
     /// Removes one recorded, stopped Kit VM that nothing uses (garbage
@@ -8495,6 +8617,157 @@ fn prune_kit_image_cache(directory: &Path, now: SystemTime) {
             fs::remove_file(path)
         };
     }
+}
+
+fn prune_superseded_kit_image_cache_at(
+    directory: &Path,
+    known_repos: &BTreeSet<String>,
+    known_images: &BTreeSet<String>,
+    keep_digests: &BTreeSet<String>,
+    grace: Duration,
+    now: SystemTime,
+    dry_run: bool,
+) -> CachePruneReport {
+    let Ok(dir_meta) = fs::symlink_metadata(directory) else {
+        return CachePruneReport::default();
+    };
+    if !dir_meta.file_type().is_dir()
+        || dir_meta.uid() != rustix::process::getuid().as_raw()
+        || dir_meta.permissions().mode() & 0o077 != 0
+    {
+        return CachePruneReport::default();
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return CachePruneReport::default();
+    };
+    let mut report = CachePruneReport::default();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(key) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if kit_image_cache_key(&format!("sha256:{key}")).is_none() {
+            continue;
+        }
+        let record_path = directory.join(&name);
+        let Ok(meta) = fs::symlink_metadata(&record_path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let age = meta
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .unwrap_or_default();
+        if age < grace {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&record_path) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        let Some(manifest) = record
+            .get("manifest_digest")
+            .and_then(serde_json::Value::as_str)
+            .filter(|digest| valid_image_id(digest))
+        else {
+            continue;
+        };
+        if keep_digests.contains(manifest) {
+            continue;
+        }
+        let owned = if let Some(published) = record
+            .get("published_image")
+            .and_then(serde_json::Value::as_str)
+        {
+            published
+                .rsplit_once('@')
+                .is_some_and(|(repo, _)| known_repos.contains(repo))
+        } else if record
+            .get("source_fingerprint")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+        {
+            known_images.contains(manifest)
+        } else {
+            false
+        };
+        if !owned {
+            continue;
+        }
+        let Some(hex) = manifest.strip_prefix("sha256:") else {
+            continue;
+        };
+        let archive_path = directory.join(format!("{key}.{hex}.docker.tar"));
+        let archive_bytes = fs::symlink_metadata(&archive_path)
+            .ok()
+            .filter(|archive_meta| archive_meta.file_type().is_file())
+            .map_or(0, |archive_meta| archive_meta.len());
+        let entry_bytes = meta.len().saturating_add(archive_bytes);
+        if !dry_run {
+            let _ = fs::remove_file(&record_path);
+            let _ = fs::remove_file(&archive_path);
+        }
+        report.entries += 1;
+        report.bytes = report.bytes.saturating_add(entry_bytes);
+    }
+    if !dry_run {
+        prune_kit_image_cache(directory, now);
+    }
+    report
+}
+
+fn df_unsupported(output: &CommandOutput) -> bool {
+    let text = combined_output(output).to_ascii_lowercase();
+    (text.contains("unknown command") && text.contains("df"))
+        || (text.contains("unknown flag") && text.contains("--json"))
+}
+
+fn image_not_found(output: &CommandOutput) -> bool {
+    let text = combined_output(output).to_ascii_lowercase();
+    text.contains("not found") || text.contains("no image") || text.contains("no such image")
+}
+
+fn parse_df_images(stdout: &[u8]) -> Result<Vec<StockImage>, SbxError> {
+    #[derive(Deserialize)]
+    struct DfDocument {
+        #[serde(default)]
+        images: Option<Vec<DfImage>>,
+    }
+    #[derive(Deserialize)]
+    struct DfImage {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        names: Option<Vec<String>>,
+        #[serde(default)]
+        containers: u64,
+        #[serde(default)]
+        size: u64,
+        #[serde(default)]
+        unique_size: u64,
+        #[serde(default)]
+        created_at: Option<String>,
+    }
+    let document: DfDocument = serde_json::from_slice(stdout)?;
+    Ok(document
+        .images
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|image| valid_image_id(&image.id))
+        .map(|image| StockImage {
+            id: image.id,
+            names: image.names.unwrap_or_default(),
+            containers: image.containers,
+            size: image.size,
+            unique_size: image.unique_size,
+            created_at: image.created_at,
+        })
+        .collect())
 }
 
 /// The pinned `sha256:` digest of a published `repository@sha256:...` image.

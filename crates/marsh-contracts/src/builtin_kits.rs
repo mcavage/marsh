@@ -17,6 +17,16 @@ pub const RETIRED_KIT_REPOSITORIES: &[&str] = &[
     "docker.io/mcavage/marsh-bamboohr",
 ];
 
+/// Every marsh-published Kit repository that marsh stopped building (including
+/// Kits retired without a replacement, such as `marsh-pix`): `marsh gc` treats
+/// unused digest-pinned images from these repositories as superseded in homes
+/// that run packaged Kits.
+pub const RETIRED_IMAGE_REPOSITORIES: &[&str] = &[
+    "docker.io/mcavage/marsh-gog",
+    "docker.io/mcavage/marsh-bamboohr",
+    "docker.io/mcavage/marsh-pix",
+];
+
 /// The tag the commands of [`RETIRED_KIT_REPOSITORIES`] move to, and the name
 /// `marsh status` gives it.
 pub const RETIRED_KITS_MOVED_TO: &str = "docker.io/mcavage/marsh-tools:stable";

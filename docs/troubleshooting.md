@@ -306,7 +306,7 @@ longer needed:
   superseded.
 
 The daemon does this when it starts and then every hour; `marsh gc` does it
-now and lists every VM of this home with what it did and why
+now and lists every VM and image of this home with what it did and why
 (`--dry-run` removes nothing, `--json` prints the report). A VM that runs is
 never removed this way (`marsh reset` or `marsh stop` removes it); neither is
 one a job or an attached shell uses, a quarantined one (see
@@ -314,6 +314,13 @@ one a job or an attached shell uses, a quarantined one (see
 with a job whose end or cleanup was not verified. Each condition is checked
 again at the moment of removal. `marsh status --json` lists recent removals
 under `vm_gc`.
+
+Each pass also removes **superseded images** of this home's Kits and shell
+template from stock SBX's local image store (`sbx template rm`) and marsh's
+local image archive cache (`kit-images`). An image is removed only when no
+running or stopped VM references it, no current command, shell template,
+draining Kit, or pending VM create names it, it carries no other tag, and it
+is at least ten minutes old. Images of other tools or homes are left alone.
 
 Only VMs in this home's list are removed, by their recorded identity.
 `marsh-` VMs of other homes, or that no home lists, are shown as `not ours`

@@ -1050,3 +1050,210 @@ fn a_local_descriptor_is_the_captured_generations_or_refused() {
         Err(SbxError::SourceChanged(path)) if path == source
     ));
 }
+
+struct DfRunner {
+    unused_id: String,
+    active_id: String,
+    removed: Arc<Mutex<Vec<String>>>,
+}
+
+impl CommandRunner for DfRunner {
+    fn run(&self, invocation: &Invocation) -> io::Result<CommandOutput> {
+        self.run_bounded(invocation, Duration::from_secs(30))
+    }
+
+    fn spawn_attached(&self, _invocation: &Invocation) -> io::Result<marsh_runtime::Attachment> {
+        Err(io::Error::other("not used in df test"))
+    }
+
+    fn run_bounded(
+        &self,
+        invocation: &Invocation,
+        _timeout: Duration,
+    ) -> io::Result<CommandOutput> {
+        let args: Vec<String> = invocation
+            .arguments
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if args == ["df", "--json"] {
+            let gone = self.removed.lock().unwrap().clone();
+            let mut rows = vec![serde_json::json!({
+                "id": self.active_id,
+                "names": [format!("docker.io/mcavage/marsh-pi@{}", self.active_id)],
+                "containers": 1,
+                "size": 1_500_000_000_u64,
+                "unique_size": 500_000_000_u64,
+                "created_at": "2026-11-30T00:00:00Z"
+            })];
+            if !gone.contains(&self.unused_id) {
+                rows.push(serde_json::json!({
+                    "id": self.unused_id,
+                    "names": [
+                        "docker.io/library/sandbox-kit-assembled:1af616ebfdd0fd5c",
+                        format!("docker.io/mcavage/marsh-pi@{}", self.unused_id)
+                    ],
+                    "containers": 0,
+                    "size": 1_450_000_000_u64,
+                    "unique_size": 1_200_000_000_u64,
+                    "created_at": "2026-11-29T00:00:00Z"
+                }));
+            }
+            rows.push(serde_json::json!({
+                "id": "not-a-digest",
+                "names": ["garbage:tag"],
+                "containers": 0
+            }));
+            return Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: serde_json::to_vec(&serde_json::json!({ "images": rows })).unwrap(),
+                stderr: Vec::new(),
+            });
+        }
+        if args.len() == 4 && args[0] == "template" && args[1] == "rm" && args[2] == "--force" {
+            self.removed.lock().unwrap().push(args[3].clone());
+            return Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: format!("Removed template {}\n", args[3]).into_bytes(),
+                stderr: Vec::new(),
+            });
+        }
+        Ok(CommandOutput {
+            exit_code: Some(1),
+            stdout: Vec::new(),
+            stderr: format!("unexpected args: {args:?}").into_bytes(),
+        })
+    }
+}
+
+#[test]
+fn stock_image_listing_degrades_on_old_sbx_and_enforces_zero_containers_on_removal() {
+    let old = StockModel::new().adapter();
+    assert_eq!(old.list_images().unwrap(), None);
+
+    let unused = format!("sha256:{}", "a".repeat(64));
+    let active = format!("sha256:{}", "b".repeat(64));
+    let removed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let adapter = StockSbx::new(
+        PathBuf::from("sbx"),
+        Arc::new(DfRunner {
+            unused_id: unused.clone(),
+            active_id: active.clone(),
+            removed: Arc::clone(&removed),
+        }),
+    );
+    let listed = adapter.list_images().unwrap().unwrap();
+    assert_eq!(listed.len(), 2, "malformed digest row skipped");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    assert!(matches!(
+        adapter.remove_unused_image("not-a-digest", deadline),
+        Err(SbxError::InvalidIdentifier(_))
+    ));
+    assert!(matches!(
+        adapter.remove_unused_image(&active, deadline),
+        Err(SbxError::ActiveWorkerState(_))
+    ));
+    assert!(adapter.remove_unused_image(&unused, deadline).unwrap());
+    assert_eq!(*removed.lock().unwrap(), vec![unused.clone()]);
+    assert!(!adapter.remove_unused_image(&unused, deadline).unwrap());
+    assert_eq!(removed.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn superseded_kit_image_cache_pruning_respects_ownership_protection_and_grace() {
+    let cache = Cache::new();
+    let (old_pub, cur_pub, other_repo) = (digest('1'), digest('2'), digest('3'));
+    let (old_local_fp, old_local_manifest) = (digest('4'), digest('5'));
+    for (d, repo, body) in [
+        (&old_pub, "docker.io/mcavage/marsh-pi", b"old-pi".as_slice()),
+        (&cur_pub, "docker.io/mcavage/marsh-pi", b"cur-pi"),
+        (&other_repo, "docker.io/other/foreign", b"foreign"),
+    ] {
+        let hex = d.as_str().strip_prefix("sha256:").unwrap();
+        fs::write(cache.path.join(format!("{hex}.{hex}.docker.tar")), body).unwrap();
+        let rec = serde_json::json!({
+            "manifest_digest": d.as_str(),
+            "published_image": format!("{repo}@{}", d.as_str()),
+        });
+        fs::write(
+            cache.path.join(format!("{hex}.json")),
+            serde_json::to_vec(&rec).unwrap(),
+        )
+        .unwrap();
+    }
+    let fp_hex = old_local_fp.as_str().strip_prefix("sha256:").unwrap();
+    let man_hex = old_local_manifest.as_str().strip_prefix("sha256:").unwrap();
+    fs::write(
+        cache.path.join(format!("{fp_hex}.{man_hex}.docker.tar")),
+        b"old-local",
+    )
+    .unwrap();
+    fs::write(
+        cache.path.join(format!("{fp_hex}.json")),
+        serde_json::to_vec(&serde_json::json!({
+            "manifest_digest": old_local_manifest.as_str(),
+            "source_fingerprint": old_local_fp.as_str(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let known_repos = BTreeSet::from(["docker.io/mcavage/marsh-pi".to_owned()]);
+    let known_images = BTreeSet::from([old_local_manifest.as_str().to_owned()]);
+    let keep = BTreeSet::from([cur_pub.as_str().to_owned()]);
+    let future = SystemTime::now() + Duration::from_hours(1);
+    let ref_of = |repo: &str, d: &str| OciImage::parse(format!("{repo}@{d}")).unwrap();
+
+    assert_eq!(
+        prune_superseded_kit_image_cache_at(
+            &cache.path,
+            &known_repos,
+            &known_images,
+            &keep,
+            Duration::from_hours(2),
+            future,
+            false
+        )
+        .entries,
+        0
+    );
+    let dry = prune_superseded_kit_image_cache_at(
+        &cache.path,
+        &known_repos,
+        &known_images,
+        &keep,
+        Duration::from_mins(10),
+        future,
+        true,
+    );
+    assert_eq!(dry.entries, 2);
+    assert!(dry.bytes > 0);
+    assert!(
+        cached_published_image(&cache.path, &ref_of("docker.io/mcavage/marsh-pi", &old_pub))
+            .is_some()
+    );
+
+    let real = prune_superseded_kit_image_cache_at(
+        &cache.path,
+        &known_repos,
+        &known_images,
+        &keep,
+        Duration::from_mins(10),
+        future,
+        false,
+    );
+    assert_eq!(real.entries, 2);
+    assert!(
+        cached_published_image(&cache.path, &ref_of("docker.io/mcavage/marsh-pi", &old_pub))
+            .is_none()
+    );
+    assert!(cached_local_build(&cache.path, old_local_fp.as_str()).is_none());
+    assert!(
+        cached_published_image(&cache.path, &ref_of("docker.io/mcavage/marsh-pi", &cur_pub))
+            .is_some()
+    );
+    assert!(
+        cached_published_image(&cache.path, &ref_of("docker.io/other/foreign", &other_repo))
+            .is_some()
+    );
+}

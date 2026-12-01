@@ -2375,6 +2375,30 @@ const fn is_zero(count: &usize) -> bool {
     *count == 0
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature.
+const fn is_zero_u64(count: &u64) -> bool {
+    *count == 0
+}
+
+/// One image in stock SBX's image store considered by `marsh gc`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ImageGcEntry {
+    /// Immutable image digest (`sha256:...`).
+    pub id: String,
+    /// Human-readable image name (e.g. `docker.io/mcavage/marsh-pi@sha256:...`).
+    pub name: String,
+    /// `removed`, `would_remove`, `kept`, `not_ours`, or `failed`.
+    pub action: String,
+    pub reason: String,
+    /// Expanded image size reported by stock SBX (bytes).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub size_bytes: u64,
+    /// Unique bytes reclaimed by removing this image alone.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unique_bytes: u64,
+    pub unix_ms: u64,
+}
+
 /// The reply to `marsh gc`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct VmGcReport {
@@ -2382,6 +2406,16 @@ pub struct VmGcReport {
     /// Days without use after which a VM is removed; 0 is off.
     pub idle_days: u64,
     pub entries: Vec<VmGcEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageGcEntry>,
+    /// Bytes removed (or that would be removed in a dry run) from marsh's
+    /// local Kit image archive cache (`kit-images`).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_reclaimed_bytes: u64,
+    /// Number of entries removed (or that would be removed in a dry run) from
+    /// marsh's local Kit image archive cache (`kit-images`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_reclaimed_entries: usize,
 }
 
 /// `marsh status` `vm_gc`.
@@ -2393,6 +2427,9 @@ pub struct VmGcStatus {
     /// VMs removed recently, oldest first.
     #[serde(default)]
     pub recent: Vec<VmGcEntry>,
+    /// Images removed recently, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_images: Vec<ImageGcEntry>,
 }
 
 /// One entry of [`KitUpdateStatus::pending`].

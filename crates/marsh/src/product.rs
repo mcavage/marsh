@@ -29,10 +29,12 @@ Usage:
 
 Removes the selected home's own VMs that nothing uses and that are superseded
 (no command runs their Kit any more, or an older shell VM) or unused for
-`marsh config vm-idle-days` days (default 3; the next use creates them again).
+`marsh config vm-idle-days` days (default 3; the next use creates them again),
+and removes superseded Kit and shell images no VM references from stock SBX's
+image store and marsh's local image archive cache.
 The daemon does this by itself when it starts and hourly; `marsh gc` does it
-now. Lists each VM it removed or kept, and why. VMs another home or tool owns
-are listed as not ours and never touched. --dry-run removes nothing. Exits 1
+now. Lists each VM and image it removed or kept, and why. VMs and images
+another home or tool owns are never touched. --dry-run removes nothing. Exits 1
 if a removal failed.
 ";
 
@@ -1129,11 +1131,39 @@ fn gc_command(
     } else {
         write_gc_report(stdout, &report)?;
     }
-    let failed = report.entries.iter().any(|entry| entry.action == "failed");
+    let failed = report.entries.iter().any(|entry| entry.action == "failed")
+        || report.images.iter().any(|entry| entry.action == "failed");
     Ok(ProductOutcome::Complete(i32::from(failed)))
 }
 
-/// `marsh gc` output: one line per VM, removed first.
+fn short_image_name(name: &str) -> String {
+    if let Some((repo, digest)) = name.rsplit_once("@sha256:") {
+        return format!("{repo}@sha256:{}", &digest[..digest.len().min(12)]);
+    }
+    if let Some((repo, hex)) = name.rsplit_once(":sha256-") {
+        return format!("{repo}:sha256-{}", &hex[..hex.len().min(12)]);
+    }
+    name.to_owned()
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1_000.0;
+    const MB: f64 = 1_000_000.0;
+    const GB: f64 = 1_000_000_000.0;
+    let value = bytes as f64;
+    if value >= GB {
+        format!("{:.2} GB", value / GB)
+    } else if value >= MB {
+        format!("{:.1} MB", value / MB)
+    } else if value >= KB {
+        format!("{:.0} KB", value / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// `marsh gc` output: one line per VM, then any images, removed first.
 fn write_gc_report(
     writer: &mut impl Write,
     report: &marsh_daemon::VmGcReport,
@@ -1148,7 +1178,7 @@ fn write_gc_report_lines(
     let order = ["removed", "would_remove", "failed", "kept", "not_ours"];
     let mut entries = report.entries.iter().collect::<Vec<_>>();
     entries.sort_by_key(|entry| order.iter().position(|action| *action == entry.action));
-    if entries.is_empty() {
+    if entries.is_empty() && report.images.is_empty() && report.cache_reclaimed_entries == 0 {
         writeln!(writer, "no VMs")?;
     }
     for entry in entries {
@@ -1167,6 +1197,46 @@ fn write_gc_report_lines(
             "{action:<12} {}{purpose}: {}",
             entry.vm, entry.reason
         )?;
+    }
+    if !report.images.is_empty() || report.cache_reclaimed_entries > 0 {
+        let mut images = report.images.iter().collect::<Vec<_>>();
+        images.sort_by_key(|entry| order.iter().position(|action| *action == entry.action));
+        for image in images {
+            let action = match image.action.as_str() {
+                "would_remove" => "would remove",
+                "not_ours" => "not ours",
+                other => other,
+            };
+            let size = if image.size_bytes > 0 {
+                format!(" ({})", format_bytes(image.size_bytes))
+            } else {
+                String::new()
+            };
+            writeln!(
+                writer,
+                "{action:<12} image {}{size}: {}",
+                short_image_name(&image.name),
+                image.reason
+            )?;
+        }
+        if report.cache_reclaimed_entries > 0 {
+            let action = if report.dry_run {
+                "would remove"
+            } else {
+                "removed"
+            };
+            let noun = if report.cache_reclaimed_entries == 1 {
+                "entry"
+            } else {
+                "entries"
+            };
+            writeln!(
+                writer,
+                "{action:<12} kit-images cache: {} {noun} ({})",
+                report.cache_reclaimed_entries,
+                format_bytes(report.cache_reclaimed_bytes),
+            )?;
+        }
     }
     if report.idle_days == 0 {
         writeln!(
@@ -2124,12 +2194,28 @@ mod tests {
                 reason: evil.into(),
                 unix_ms: 0,
             }],
+            images: vec![marsh_daemon::ImageGcEntry {
+                id: format!("sha256:{}", "a".repeat(64)),
+                name: format!("docker.io/mcavage/{evil}@sha256:{}", "a".repeat(64)),
+                action: "removed".into(),
+                reason: evil.into(),
+                size_bytes: 1_460_000_000,
+                unique_bytes: 1_200_000_000,
+                unix_ms: 0,
+            }],
+            cache_reclaimed_entries: 2,
+            cache_reclaimed_bytes: 660_000_000,
             ..Default::default()
         };
         let mut out = Vec::new();
         write_gc_report(&mut out, &report).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("x?[2Jy?"), "{out:?}");
+        assert!(out.contains("1.46 GB"), "{out:?}");
+        assert!(
+            out.contains("kit-images cache: 2 entries (660.0 MB)"),
+            "{out:?}"
+        );
         assert!(!out.contains('\u{1b}'));
     }
 

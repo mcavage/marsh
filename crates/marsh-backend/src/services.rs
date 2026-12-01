@@ -636,6 +636,7 @@ impl StockDaemonBackend {
             }
         };
         self.note_vm_used(&ready.name);
+        self.note_image_used(self.config.shell.image.as_str());
         if let Err(error) = stages.establish(&spec, &ready) {
             let message = self.settle_failed_engine_start(root, ready.cold_started, error);
             self.services.with_project(root, |project| {

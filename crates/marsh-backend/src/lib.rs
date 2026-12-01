@@ -183,6 +183,7 @@ pub struct StockDaemonBackend {
     /// VM garbage collection (`vm_gc.rs`): last uses noted this run, the
     /// record's lock, one pass at a time, and when the next pass is due.
     vm_used: Mutex<BTreeMap<String, u64>>,
+    vm_images: Mutex<BTreeSet<String>>,
     vm_gc_lock: Mutex<()>,
     vm_gc_pass: Mutex<()>,
     vm_gc_due_ms: std::sync::atomic::AtomicU64,
@@ -520,6 +521,7 @@ impl StockDaemonBackend {
             shipped_due_ms: std::sync::atomic::AtomicU64::new(0),
             retired_due_ms: std::sync::atomic::AtomicU64::new(0),
             vm_used: Mutex::new(BTreeMap::new()),
+            vm_images: Mutex::new(BTreeSet::new()),
             vm_gc_lock: Mutex::new(()),
             vm_gc_pass: Mutex::new(()),
             vm_gc_due_ms: std::sync::atomic::AtomicU64::new(0),
@@ -1108,6 +1110,7 @@ impl StockDaemonBackend {
             install,
         )?;
         self.note_vm_used(&vm.name);
+        self.note_image_used(vm.job_image().as_str());
         Ok(vm)
     }
 
@@ -1196,6 +1199,7 @@ impl StockDaemonBackend {
         );
         let vm = self.prepare_one_unnoted(spec, store, ephemeral, cold_boot)?;
         self.note_vm_used(&vm.name);
+        self.note_image_used(vm.job_image().as_str());
         Ok(vm)
     }
 
@@ -3330,6 +3334,7 @@ impl DaemonBackend for StockDaemonBackend {
                 };
                 shell_attachment::require_controller(&attachment)?;
                 self.note_vm_used(&shell.name);
+                self.note_image_used(shell.image.as_str());
                 // Observe and pin stock's actual UUID BEFORE any grant submission.
                 self.sbx.shell_vm_identity(&vm).map_err(backend_error)?;
                 let others_attached = store.status(None).shells.iter().any(|other| {
@@ -6934,6 +6939,10 @@ impl StockDaemonBackend {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(worker_id);
             store.finish_worker_reset(worker_id, true)?;
+            self.note_image_used(owner);
+        }
+        if !targets.is_empty() {
+            self.schedule_gc_now();
         }
         Ok(may_land)
     }

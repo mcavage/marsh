@@ -797,6 +797,11 @@ mod tests {
                     output(0, "")
                 }
                 Some("stop") => output(0, ""),
+                Some("df") => Ok(CommandOutput {
+                    exit_code: Some(0),
+                    stdout: br#"{"images":[]}"#.to_vec(),
+                    stderr: Vec::new(),
+                }),
                 Some("exec") if arguments.iter().any(|argument| argument == "ps") => {
                     self.docker_ps(&arguments)
                 }
