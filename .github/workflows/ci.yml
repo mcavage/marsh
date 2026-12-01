@@ -113,6 +113,12 @@ jobs:
           ref: ${{ inputs.ref }}
       - name: Rust toolchain
         run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+      - name: Cache sccache binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/sccache
+          key: sccache-tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: sccache-tool-${{ runner.os }}-${{ runner.arch }}-
       - name: Compiler cache (content-addressed, reusable across source changes)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -162,6 +168,12 @@ jobs:
           node-version: '24'
       - name: Rust toolchain
         run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Cache sccache binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/sccache
+          key: sccache-tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: sccache-tool-${{ runner.os }}-${{ runner.arch }}-
       - name: Compiler cache (content-addressed, reusable across source changes)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -236,6 +248,12 @@ jobs:
           node-version: '24'
       - name: Rust toolchain
         run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Cache sccache binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/sccache
+          key: sccache-tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: sccache-tool-${{ runner.os }}-${{ runner.arch }}-
       - name: Compiler cache (content-addressed, reusable across source changes)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -279,6 +297,12 @@ jobs:
           ref: ${{ inputs.ref }}
       - name: Rust toolchain
         run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Cache sccache binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/sccache
+          key: sccache-tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: sccache-tool-${{ runner.os }}-${{ runner.arch }}-
       - name: Compiler cache (content-addressed, reusable across source changes)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -373,6 +397,12 @@ jobs:
           node-version: '24'
       - name: Rust toolchain
         run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+      - name: Cache sccache binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/sccache
+          key: sccache-tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: sccache-tool-${{ runner.os }}-${{ runner.arch }}-
       - name: Compiler cache (content-addressed, reusable across source changes)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -444,6 +474,12 @@ jobs:
           node-version: '24'
       - name: Rust toolchain
         run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Cache sccache binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/sccache
+          key: sccache-tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: sccache-tool-${{ runner.os }}-${{ runner.arch }}-
       - name: Compiler cache (content-addressed, reusable across source changes)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
