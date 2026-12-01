@@ -747,16 +747,20 @@ impl Inner {
             AgentFrame::Opened { channel } => match self.lookup(channel) {
                 Lookup::Live(chan) => {
                     let mut st = chan.lock();
-                    if matches!(st.phase, Phase::Pending) {
-                        st.phase = Phase::Open;
-                        st.last_activity = Instant::now();
-                        drop(st);
-                        self.lock().stats.opened += 1;
-                        chan.cv.notify_all();
-                        false
-                    } else {
-                        drop(st);
-                        self.violation(&format!("opened for channel {channel} twice"))
+                    match st.phase {
+                        Phase::Pending => {
+                            st.phase = Phase::Open;
+                            st.last_activity = Instant::now();
+                            drop(st);
+                            self.lock().stats.opened += 1;
+                            chan.cv.notify_all();
+                            false
+                        }
+                        Phase::Closed(_) => false,
+                        Phase::Open => {
+                            drop(st);
+                            self.violation(&format!("opened for channel {channel} twice"))
+                        }
                     }
                 }
                 Lookup::Closed => false,
@@ -764,11 +768,18 @@ impl Inner {
             },
             AgentFrame::Refused { channel, reason } => match self.lookup(channel) {
                 Lookup::Live(chan) => {
-                    let pending = matches!(chan.lock().phase, Phase::Pending);
-                    if !pending {
-                        return self.violation(&format!("refused for open channel {channel}"));
+                    let mut st = chan.lock();
+                    match st.phase {
+                        Phase::Pending => {
+                            st.refusal = Some(plain_text(&reason));
+                            drop(st);
+                        }
+                        Phase::Closed(_) => return false,
+                        Phase::Open => {
+                            drop(st);
+                            return self.violation(&format!("refused for open channel {channel}"));
+                        }
                     }
-                    chan.lock().refusal = Some(plain_text(&reason));
                     {
                         let mut state = self.lock();
                         state.stats.refused += 1;
@@ -784,9 +795,14 @@ impl Inner {
             AgentFrame::Credit { channel, chunks } => match self.lookup(channel) {
                 Lookup::Live(chan) => {
                     let mut st = chan.lock();
-                    if !matches!(st.phase, Phase::Open) {
-                        drop(st);
-                        return self.violation(&format!("credit on channel {channel} before open"));
+                    match st.phase {
+                        Phase::Open => {}
+                        Phase::Closed(_) => return false,
+                        Phase::Pending => {
+                            drop(st);
+                            return self
+                                .violation(&format!("credit on channel {channel} before open"));
+                        }
                     }
                     let total = st.out_credit.saturating_add(chunks);
                     if chunks == 0 || total > WINDOW_CHUNKS {
@@ -814,6 +830,9 @@ impl Inner {
             AgentFrame::Eof { channel } => match self.lookup(channel) {
                 Lookup::Live(chan) => {
                     let mut st = chan.lock();
+                    if matches!(st.phase, Phase::Closed(_)) {
+                        return false;
+                    }
                     if !matches!(st.phase, Phase::Open) || st.agent_eof {
                         drop(st);
                         return self.violation(&format!("unexpected eof on channel {channel}"));
@@ -1112,6 +1131,9 @@ impl Inner {
             Lookup::Live(chan) => {
                 let unbounded = breaks::break_mode("relay-unbounded");
                 let mut st = chan.lock();
+                if matches!(st.phase, Phase::Closed(_)) {
+                    return false;
+                }
                 if !matches!(st.phase, Phase::Open) || st.agent_eof {
                     drop(st);
                     return self.violation(&format!("data on channel {channel} out of order"));
@@ -2993,5 +3015,30 @@ mod relay_tests {
             relay.open_docker(&scope),
             Err(RelayError::Unavailable(_))
         ));
+    }
+
+    /// A frame arriving on a channel that closed between `lookup` and
+    /// `chan.lock()` is tolerated like `Lookup::Closed`, never a violation.
+    #[test]
+    fn a_frame_racing_with_local_channel_close_does_not_violate_the_relay() {
+        let relay = start(false, Limits::default());
+        let scope = AttemptScope::new("/p", "base", "a1").unwrap();
+        let stream = relay.open_docker(&scope).unwrap();
+        let id = stream.inner.chan.id;
+        stream.inner.chan.lock().phase = Phase::Closed(None);
+        assert!(!relay.inner.handle(AgentFrame::Opened { channel: id }));
+        assert!(!relay.inner.handle(AgentFrame::Refused {
+            channel: id,
+            reason: "nope".into(),
+        }));
+        assert!(!relay.inner.handle(AgentFrame::Credit {
+            channel: id,
+            chunks: 1,
+        }));
+        assert!(!relay.inner.handle(AgentFrame::Eof { channel: id }));
+        assert!(!relay.inner.handle_data(id, b"late".to_vec()));
+        assert!(relay.closed().is_none());
+        assert!(!relay.violated());
+        drop(stream);
     }
 }
