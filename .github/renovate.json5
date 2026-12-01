@@ -15,9 +15,10 @@
   platformAutomerge: false,
   prConcurrentLimit: 6,
   prHourlyLimit: 3,
-  // Validate against current main so each update includes dependency pins
-  // already merged by another PR.
-  rebaseWhen: "behind-base-branch",
+  // Rebase only when a PR is actually eligible to automerge (after
+  // minimumReleaseAge clears) or has a merge conflict, instead of force-pushing
+  // and re-running all CI lanes on every push to main while a PR waits.
+  rebaseWhen: "automerging",
   // Avoid just-published releases (a compromised release is usually pulled
   // within days). Security updates ignore this, and so do the trusted vendors
   // (the last packageRules entries, one per ecosystem).

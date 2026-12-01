@@ -199,7 +199,7 @@ jobs:
         run: |
           prefix="$HOME/.local/gnu-bash"
           if [ "$CACHED" != true ]; then
-            curl -fsSL -o "$RUNNER_TEMP/bash-5.3.tar.gz" https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/bash-5.3.tar.gz" https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz
             echo "0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba  $RUNNER_TEMP/bash-5.3.tar.gz" | sha256sum -c
             tar -xzf "$RUNNER_TEMP/bash-5.3.tar.gz" -C "$RUNNER_TEMP"
             (cd "$RUNNER_TEMP/bash-5.3" && ./configure --quiet --prefix="$prefix" && make -s -j"$(nproc)" && make -s install)
@@ -210,7 +210,7 @@ jobs:
       - name: cargo-nextest
         run: |
           mkdir -p "$HOME/.cargo/bin"
-          curl -fsSL -o "$RUNNER_TEMP/nextest.tgz" https://get.nexte.st/0.9.148/linux-arm
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/nextest.tgz" https://get.nexte.st/0.9.148/linux-arm
           echo "81469eb963ef883fd590e60189e77d6aba3d91b418591d3391f50fe3e9480d2b  $RUNNER_TEMP/nextest.tgz" | sha256sum -c
           tar -xzf "$RUNNER_TEMP/nextest.tgz" -C "$HOME/.cargo/bin"
       # Built dependencies and the registry, restored from main's last run
@@ -268,7 +268,7 @@ jobs:
       - name: cargo-nextest
         run: |
           mkdir -p "$HOME/.cargo/bin"
-          curl -fsSL -o "$RUNNER_TEMP/nextest.tgz" https://get.nexte.st/0.9.148/linux-arm
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/nextest.tgz" https://get.nexte.st/0.9.148/linux-arm
           echo "81469eb963ef883fd590e60189e77d6aba3d91b418591d3391f50fe3e9480d2b  $RUNNER_TEMP/nextest.tgz" | sha256sum -c
           tar -xzf "$RUNNER_TEMP/nextest.tgz" -C "$HOME/.cargo/bin"
       # Built dependencies and the registry, restored from main's last run
@@ -325,7 +325,7 @@ jobs:
         run: |
           prefix="$HOME/.local/gnu-bash"
           if [ "$CACHED" != true ]; then
-            curl -fsSL -o "$RUNNER_TEMP/bash-5.3.tar.gz" https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/bash-5.3.tar.gz" https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz
             echo "0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba  $RUNNER_TEMP/bash-5.3.tar.gz" | sha256sum -c
             tar -xzf "$RUNNER_TEMP/bash-5.3.tar.gz" -C "$RUNNER_TEMP"
             (cd "$RUNNER_TEMP/bash-5.3" && ./configure --quiet --prefix="$prefix" && make -s -j"$(nproc)" && make -s install)
@@ -421,14 +421,14 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          brew install bash
+          brew install bash || (sleep 5 && brew install bash)
           # shellcheck disable=SC2016 # expanded by the new bash
           "$(brew --prefix)/bin/bash" -c '[ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" -ge 53 ]'
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
       - name: cargo-nextest
         run: |
           mkdir -p "$HOME/.cargo/bin"
-          curl -fsSL -o "$RUNNER_TEMP/nextest.tgz" https://get.nexte.st/0.9.148/mac
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/nextest.tgz" https://get.nexte.st/0.9.148/mac
           echo "6c23b7fb4ca82c571fc8dfedbab45bfa773d45918f933170c85d21cd7f4b852b  $RUNNER_TEMP/nextest.tgz" | shasum -a 256 -c
           tar -xzf "$RUNNER_TEMP/nextest.tgz" -C "$HOME/.cargo/bin"
       # Built dependencies and the registry, restored from main's last run
@@ -496,12 +496,12 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          brew install bash
+          brew install bash || (sleep 5 && brew install bash)
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
       - name: cargo-nextest
         run: |
           mkdir -p "$HOME/.cargo/bin"
-          curl -fsSL -o "$RUNNER_TEMP/nextest.tgz" https://get.nexte.st/0.9.148/mac
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/nextest.tgz" https://get.nexte.st/0.9.148/mac
           echo "6c23b7fb4ca82c571fc8dfedbab45bfa773d45918f933170c85d21cd7f4b852b  $RUNNER_TEMP/nextest.tgz" | shasum -a 256 -c
           tar -xzf "$RUNNER_TEMP/nextest.tgz" -C "$HOME/.cargo/bin"
       # Built dependencies and the registry, restored from main's last run
@@ -550,7 +550,7 @@ jobs:
       - name: cargo-deny
         run: |
           mkdir -p "$HOME/.cargo/bin"
-          curl -fsSL -o "$RUNNER_TEMP/cargo-deny.tgz" https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/cargo-deny.tgz" https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
           echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $RUNNER_TEMP/cargo-deny.tgz" | sha256sum -c
           tar -xzf "$RUNNER_TEMP/cargo-deny.tgz" --strip-components=1 -C "$HOME/.cargo/bin" cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny
       - name: Licenses, bans and sources
