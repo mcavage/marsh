@@ -29,7 +29,19 @@ pub fn kill_process(
     pid: sys::process::ProcessId,
     signal: traps::TrapSignal,
 ) -> Result<(), error::Error> {
-    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), real_signal(signal)?)
+    let real = real_signal(signal)?;
+    if let Some(sig) = real
+        && pid == std::process::id().cast_signed()
+    {
+        // Deliver self-signals to the calling thread (`raise` / `pthread_kill`)
+        // so fatal or trapped signals take effect before `kill` returns,
+        // matching single-threaded Bash on multi-threaded Tokio runtimes
+        // (notably macOS, where `kill(getpid(), sig)` can deliver on another
+        // thread after `kill` already returned).
+        nix::sys::signal::raise(sig).map_err(|_errno| error::ErrorKind::FailedToSendSignal)?;
+        return Ok(());
+    }
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), real)
         .map_err(|_errno| error::ErrorKind::FailedToSendSignal)?;
 
     Ok(())
