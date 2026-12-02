@@ -3208,6 +3208,10 @@ fn a_busy_project_cap_is_not_counted_as_an_engine_refusal() {
     let h = H::new("tag-429", false, inner, |c| c.max_conns_project = 3);
     let lane_a = h.serve(&h.auth);
     assert_eq!(tag_as(&lane_a, "postgres:16", "app"), 201);
+    assert!(wait_for(Duration::from_secs(2), || h
+        .svc
+        .open_connections()
+        == 0));
     let auth = |ws: &str| Authority {
         project_root: h.dir.clone(),
         workspace: ws.into(),

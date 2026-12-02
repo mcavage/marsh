@@ -625,6 +625,9 @@ fn the_accept_loop_serves_past_1024_connections_for_a_large_pool() {
             }
         })
         .collect::<Vec<_>>();
+    wait_until("every idle connection is accepted", || {
+        daemon.server.open_connections().load(Ordering::Acquire) >= idle.len()
+    });
     daemon.answers();
     // Each was still held (not timed out) while the host was served.
     for stream in &idle {

@@ -2571,7 +2571,29 @@ diff --git a/brush-core/src/sys/unix/signal.rs b/brush-core/src/sys/unix/signal.
 index 7986df40..39183fc2 100644
 --- a/brush-core/src/sys/unix/signal.rs
 +++ b/brush-core/src/sys/unix/signal.rs
-@@ -60,13 +60,12 @@ pub(crate) const fn continue_stopped_on(signal: traps::TrapSignal) -> bool {
+@@ -28,8 +28,21 @@ pub(crate) fn continue_process_group(pgid: sys::process::ProcessId) -> Result<()
+ pub fn kill_process(
+     pid: sys::process::ProcessId,
+     signal: traps::TrapSignal,
+ ) -> Result<(), error::Error> {
+-    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), real_signal(signal)?)
++    let real = real_signal(signal)?;
++    if let Some(sig) = real
++        && pid == std::process::id().cast_signed()
++    {
++        // Deliver self-signals to the calling thread (`raise` / `pthread_kill`)
++        // so fatal or trapped signals take effect before `kill` returns,
++        // matching single-threaded Bash on multi-threaded Tokio runtimes
++        // (notably macOS, where `kill(getpid(), sig)` can deliver on another
++        // thread after `kill` already returned).
++        nix::sys::signal::raise(sig).map_err(|_errno| error::ErrorKind::FailedToSendSignal)?;
++        return Ok(());
++    }
++    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), real)
+         .map_err(|_errno| error::ErrorKind::FailedToSendSignal)?;
+ 
+     Ok(())
+@@ -60,13 +73,12 @@ pub(crate) const fn continue_stopped_on(signal: traps::TrapSignal) -> bool {
      )
  }
  
@@ -2590,7 +2612,7 @@ index 7986df40..39183fc2 100644
              Err(error::ErrorKind::InvalidSignal(signal.to_string()).into())
          }
      }
-@@ -100,6 +99,12 @@ const fn signal_error(errno: nix::errno::Errno) -> error::ErrorKind {
+@@ -100,6 +112,12 @@ const fn signal_error(errno: nix::errno::Errno) -> error::ErrorKind {
      }
  }
  
@@ -2603,7 +2625,7 @@ index 7986df40..39183fc2 100644
  pub(crate) fn lead_new_process_group() -> Result<(), error::Error> {
      nix::unistd::setpgid(nix::unistd::Pid::from_raw(0), nix::unistd::Pid::from_raw(0))?;
      Ok(())
-@@ -117,7 +122,216 @@ pub(crate) fn chld_signal_listener() -> Result<tokio::signal::unix::Signal, erro
+@@ -117,7 +135,216 @@ pub(crate) fn chld_signal_listener() -> Result<tokio::signal::unix::Signal, erro
      Ok(signal)
  }
  
