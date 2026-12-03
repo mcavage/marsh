@@ -117,6 +117,12 @@ fn production_builds_do_not_expose_host_process_spawning() {
     let source = temp.path().join("src");
     std::fs::create_dir_all(&source).unwrap();
     let crate_path = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let workspace_lock = crate_path
+        .parent()
+        .and_then(|crates| crates.parent())
+        .unwrap()
+        .join("Cargo.lock");
+    std::fs::copy(&workspace_lock, temp.path().join("Cargo.lock")).unwrap();
     std::fs::write(
         temp.path().join("Cargo.toml"),
         format!(

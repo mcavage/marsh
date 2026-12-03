@@ -477,7 +477,7 @@ jobs:
   host:
     needs: [version, guest, images]
     if: needs.version.outputs.stages == 'all'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}

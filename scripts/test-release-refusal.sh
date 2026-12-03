@@ -196,6 +196,7 @@ probe() {
     [ "$wired" != 1 ] || printf '    let _ = marsh_provenance::embed!();\n'
     printf '    #[cfg(feature = "test-breaks")]\n    println!("test-only behavior is active");\n    #[cfg(not(feature = "test-breaks"))]\n    println!("normal behavior");\n}\n'
   } > "$dir/src/main.rs"
+  cp "$repo/Cargo.lock" "$dir/Cargo.lock"
   # Built through the provenance wrapper: the receipt comes from cargo's report.
   python3 scripts/provenance.py build --manifest "$art/probe-$name.json" --reset --label "probe-$name" --rename "probe-$name=marsh" -- \
     cargo build --release --all-features --offline --manifest-path "$dir/Cargo.toml" --target-dir "$art/probe-target-$name" >/dev/null 2>&1
