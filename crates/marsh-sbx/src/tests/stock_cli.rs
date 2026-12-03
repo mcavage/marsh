@@ -53,6 +53,12 @@ fn version_records_accept_stable_and_coherent_nightlies_from_047_only() {
             true,
         ),
         (format!("sbx version v0.47.0 {commit}"), true),
+        (
+            "sbx version v0.55.0 4e3a1998da25c1634f14e4c6ddc6ccefc9904449 (build 46438929366.1)"
+                .into(),
+            true,
+        ),
+        (format!("sbx version v0.47.0 {commit} unexpected"), false),
         (format!("sbx version: v0.46.0 {commit}"), false),
         (format!("sbx version: v0.44.9-999-g1111111 {commit}"), false),
         (format!("sbx version v0.44.9 {commit}"), false),

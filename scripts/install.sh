@@ -80,7 +80,7 @@ case $PREFIX in /*) ;; *) die "--prefix must be an absolute path (got $PREFIX)" 
 
 sbx_note=
 if sbx_path=$(command -v sbx 2>/dev/null); then
-  sbx_line=$(sbx version 2>/dev/null | sed -n 's/^sbx version: v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)
+  sbx_line=$(sbx version 2>/dev/null | sed -n 's/^sbx version:* v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)
   if [ -z "$sbx_line" ]; then
     warn "could not read the version of $sbx_path; marsh needs Docker Sandboxes (sbx) $SBX_MIN or newer."
   elif ! version_ge "$sbx_line" "$SBX_MIN"; then
