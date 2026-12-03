@@ -9434,11 +9434,19 @@ fn supported_sbx_version(output: &str) -> bool {
             return false;
         }
         let mut fields = record.split_whitespace();
-        let (Some(version), Some(commit), None) = (fields.next(), fields.next(), fields.next())
-        else {
+        let (Some(version), Some(commit)) = (fields.next(), fields.next()) else {
             return false;
         };
         if commit.len() != 40 || !commit.bytes().all(is_lower_hex_digit) {
+            return false;
+        }
+        let after_version = record.trim_start().strip_prefix(version).unwrap_or("");
+        let rest = after_version
+            .trim_start()
+            .strip_prefix(commit)
+            .unwrap_or("")
+            .trim();
+        if !(rest.is_empty() || (rest.starts_with('(') && rest.ends_with(')'))) {
             return false;
         }
 
