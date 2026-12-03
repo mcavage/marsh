@@ -161,8 +161,8 @@ models, marsh uses each family's newest model per vendor.
 | Class | Anthropic | OpenAI | Google | Open families |
 |---|---|---|---|---|
 | small | `claude-haiku-*` | `gpt-*luna*`, `gpt-*-mini*`, `gpt-*-nano*`, `gpt-oss-20b` | `gemini-*flash*`, `gemma-*` | `deepseek-*flash*`, `qwen*-flash*`, `glm-*flash*`, `glm-*air*`, `minimax-*flash*`, `ministral*`, `mistral-small*` |
-| mid | `claude-sonnet-*` | `gpt-*terra*`, `gpt-oss-120b` | `gemini-*pro*` | `deepseek-*`, `qwen*`, `kimi-*`, `glm-*`, `minimax-*`, `mistral-medium*`, `devstral*` |
-| large | `claude-opus-*`, `claude-fable*` | `gpt-*sol*`, `gpt-*astra*` | | `qwen*-max*`, `kimi-k3*`, `mistral-large*` |
+| mid | `claude-sonnet-*` | `gpt-*terra*`, `gpt-oss-120b` | `gemini-*pro*`, `gemini-*hydrogen*`, `gemini-*carbon*`, `gemini-*argon*`, `gemini-*neon*` | `deepseek-*`, `qwen*`, `kimi-*`, `glm-*`, `minimax-*`, `mistral-medium*`, `devstral*` |
+| large | `claude-opus-*`, `claude-fable*` | `gpt-*sol*`, `gpt-*astra*` | `gemini-*neon-fast*` | `qwen*-max*`, `kimi-k3*`, `mistral-large*` |
 
 Open-family vendors are `deepseek`, `alibaba` (Qwen), `moonshotai` (Kimi),
 `zai` (GLM), `minimax` and `mistral`. The bare aliases `haiku`, `sonnet`,

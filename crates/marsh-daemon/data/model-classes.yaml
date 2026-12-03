@@ -93,6 +93,11 @@ rules:
   - {match: "gemma-*", class: small, vendor: google}
   - {match: "gemini-*flash*", class: small, vendor: google}
   - {match: "gemini-*pro*", class: mid, vendor: google}
+  - {match: "gemini-*hydrogen*", class: mid, vendor: google}
+  - {match: "gemini-*carbon*", class: mid, vendor: google}
+  - {match: "gemini-*argon*", class: mid, vendor: google}
+  - {match: "gemini-*neon-fast*", class: large, vendor: google}
+  - {match: "gemini-*neon*", class: mid, vendor: google}
 
   # DeepSeek
   - {match: "deepseek-*flash*", class: small, vendor: deepseek}
