@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(inputs.os == 'both' && '["macos", "linux"]' || format('["{0}"]', inputs.os)) }}
-    runs-on: ${{ matrix.os == 'macos' && 'macos-26' || 'ubuntu-26.04-arm' }}
+    runs-on: ${{ matrix.os == 'macos' && 'macos-15' || 'ubuntu-26.04-arm' }}
     timeout-minutes: 120
     env:
       SCCACHE_GHA_ENABLED: 'true'
