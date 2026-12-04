@@ -67,8 +67,9 @@ FROM image AS smoke
 USER root
 RUN --mount=type=bind,source=image-base/smoke.sh,target=/tmp/smoke.sh sh /tmp/smoke.sh node rg make gcc python3 python opencode \
  && docker --version && docker compose version \
- && pdftoppm -v 2>/dev/null && pdftotext -v 2>/dev/null \
- && su -s /bin/sh agent -c 'test -r /opt/marsh/opencode/mcp-gateway-proxy.mjs'
+ && pdftoppm -v 2>/dev/null && pdftotext -v 2>/dev/null
+USER agent
+RUN test -r /opt/marsh/opencode/mcp-gateway-proxy.mjs && test -x /usr/local/bin/marsh-opencode
 
 FROM image
 RUN --mount=type=bind,from=smoke,source=/smoke.ok,target=/tmp/smoke.ok test -f /tmp/smoke.ok
