@@ -43,10 +43,11 @@ between stock SBX assembly and a second Buildx build. Published immutable
 digests avoid that mismatch: stock SBX and the worker's Docker Engine pull the
 same artifact. Use the published mapping for acceptance and release.
 
-There is one Kit per agent. `marsh-claude`, `marsh-codex`, and `marsh-pi`
-each ship the agent's CLI and its pinned ACP adapter (`package.json` /
-`package-lock.json`): the official `@agentclientprotocol/claude-agent-acp`
-and `@agentclientprotocol/codex-acp`, and the community `pi-acp`. The
+There is one Kit per agent. `marsh-claude`, `marsh-codex`, `marsh-pi`, and
+`marsh-opencode` each ship the agent's CLI and its ACP adapter: the official
+`@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`
+(pinned in `package.json` / `package-lock.json`), the community `pi-acp`, and
+OpenCode's built-in `opencode acp`. The
 entrypoint chooses the mode from its first argument: `--acp` runs the ACP v1
 stdio adapter, anything else is the CLI as before. Each Kit declares that
 adapter as `com.docker.sandbox/acp@1` (`/usr/local/bin/marsh-NAME --acp`), so

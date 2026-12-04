@@ -70,7 +70,7 @@ CONTEXT = ROOT / "crates/marsh-contracts/src/context.md"
 PROJECT = "/marsh-smoke/project"
 HOME = "/marsh-smoke/home"
 # Every service a packaged Kit binds a credential for.
-SERVICES = ("ANTHROPIC", "OPENAI", "GOOGLE", "MISTRAL", "XAI")
+SERVICES = ("ANTHROPIC", "OPENAI", "GOOGLE", "MISTRAL", "XAI", "OPENROUTER")
 # A marsh job's stock SBX network shape (marsh-runtime PROXY_VARIABLES and
 # STOCK_SBX_*): every request goes through the SBX HTTP proxy, and the MCP
 # Gateway's URL and bearer-sentinel name are in the environment. Here the
@@ -86,9 +86,13 @@ MODEL_URL = f"http://host.docker.internal:{PROXY_PORT}"
 REPLY = "ok"
 # What a Kit in apikey mode sends for its key: the sentinel SBX's proxy
 # replaces with the real key (kits/*/marsh-entrypoint.sh, acp-entrypoint.sh).
-SENTINELS = {"claude": ("x-api-key", "proxy-managed"), "codex": ("authorization", "Bearer proxy-managed")}
+SENTINELS = {
+    "claude": ("x-api-key", "proxy-managed"),
+    "codex": ("authorization", "Bearer proxy-managed"),
+    "opencode": ("x-api-key", "proxy-managed"),
+}
 # Command names of marsh's own agent Kits: each must declare an ACP adapter.
-AGENT_KITS = ("claude", "codex", "pi")
+AGENT_KITS = ("claude", "codex", "opencode", "pi")
 # Pi-based agents: their Pi agent directory under the selected home.
 PI_AGENT_DIRECTORIES = {"pi": ".pi/agent"}
 
@@ -352,6 +356,11 @@ def prompt_setup(agent, home, url):
         # codex-acp merges CODEX_CONFIG (config keys) into each session's
         # config; the Kit's entrypoint keeps a caller's keys.
         return {"CODEX_CONFIG": json.dumps({"openai_base_url": f"{url}/v1"})}
+    if agent == "opencode":
+        return {"OPENCODE_CONFIG_CONTENT": json.dumps({
+            "model": "anthropic/claude-sonnet-5-5",
+            "provider": {"anthropic": {"options": {"baseURL": f"{url}/v1"}}},
+        })}
     return None
 
 
@@ -621,7 +630,7 @@ def job_capability(directory, name, context):
 
 # Variables that change an adapter's own configuration: a Kit whose prompt
 # setup sets one is also started once without it, as a real job starts it.
-CONFIG_VARIABLES = ("CODEX_CONFIG",)
+CONFIG_VARIABLES = ("CODEX_CONFIG", "OPENCODE_CONFIG_CONTENT")
 
 
 def job_environment(name, image_path):

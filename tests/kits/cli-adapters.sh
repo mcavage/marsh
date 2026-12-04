@@ -290,8 +290,9 @@ done
 
 # Every agent Kit selects ACP mode only from a leading --acp, which its
 # acp@1 adapter declares; the CLI path never sees it.
-for kit in claude codex pi; do
-  grep -q '^if \[ "${1:-}" = --acp \]; then$' "kits/marsh-$kit/marsh-entrypoint.sh"
+for kit in claude codex opencode pi; do
+  grep -q '^if \[ "${1:-}" = --acp \]; then$' "kits/marsh-$kit/marsh-entrypoint.sh" || \
+    grep -q '^acp_mode=0$' "kits/marsh-$kit/marsh-entrypoint.sh"
 done
 grep -q '^INITIAL_AGENT_MODE=${INITIAL_AGENT_MODE:-agent-full-access}$' kits/marsh-codex/acp-entrypoint.sh
 

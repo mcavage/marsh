@@ -456,7 +456,7 @@ metadata.write_text(json.dumps({'containerimage.digest': 'sha256:' + 'b' * 64}))
                          'packaging/commands.json', notices,
                          'packaging/image-base', 'tests/acceptance/fixture',
                          *['kits/' + name for name in ('marsh-shell', 'marsh-claude',
-                           'marsh-codex', 'marsh-pi')]):
+                           'marsh-codex', 'marsh-opencode', 'marsh-pi')]):
             origin, dest = ROOT / relative, self.source / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             if origin.is_dir():
@@ -499,7 +499,7 @@ metadata.write_text(json.dumps({'containerimage.digest': 'sha256:' + 'b' * 64}))
         self.source.rename(deep)
         self.source = deep
         self.publisher = deep / 'scripts/publish-kits.py'
-        for commands, count in ((deep / 'packaging/commands.json', 4),
+        for commands, count in ((deep / 'packaging/commands.json', 5),
                                 (deep / 'tests/acceptance/fixture/commands.json', 1)):
             with self.subTest(commands=str(commands)):
                 self.commands = commands
@@ -510,9 +510,9 @@ metadata.write_text(json.dumps({'containerimage.digest': 'sha256:' + 'b' * 64}))
                 self.assertEqual(document['schema'], 'marsh.prepared-kit-inputs/v2')
                 self.assertLess(self.inputs.stat().st_size, 4 * 1024 * 1024)
                 self.assertLessEqual(self.inputs.read_bytes().count(os.fsencode(deep)), 32)
-                if count == 4:
+                if count == 5:
                     self.assertLessEqual(self.inputs.stat().st_size - compact_size,
-                                         32 * (len(os.fsencode(deep)) - compact_path_bytes))
+                                         40 * (len(os.fsencode(deep)) - compact_path_bytes))
                 self.log.unlink(missing_ok=True)
                 result = self.call('--validate-only')
                 self.assertEqual(result.returncode, 0, result)
@@ -647,13 +647,13 @@ metadata.write_text(json.dumps({'containerimage.digest': 'sha256:' + 'b' * 64}))
         self.assertEqual(result.returncode, 0, result)
         result = self.call()
         self.assertEqual(result.returncode, 0, result)
-        self.assertEqual(len(self.records()), 8)
+        self.assertEqual(len(self.records()), 10)
         self.assert_canonical_bytes(self.records())
         proof_path, = self.output.parent.glob('commands.json.publication-*.json')
         proof = json.loads(proof_path.read_text())
         self.assertEqual(proof['registry'], json.loads(self.output.read_text()))
         self.assertEqual(proof['prepared_document_sha256'], 'sha256:' + hashlib.sha256(self.inputs.read_bytes()).hexdigest())
-        for row in self.records()[:7]:
+        for row in self.records():
             descriptor = next(name for name in row['files'] if name.endswith('.yaml'))
             source = next(value for value in proof['state']['sources'].values() if value['descriptor'] == descriptor)
             actual = {name: {'sha256': 'sha256:' + digest, 'mode': row['file_modes'][name],

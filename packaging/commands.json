@@ -1,6 +1,7 @@
 {
   "claude": "kits/marsh-claude",
   "codex": "kits/marsh-codex",
+  "opencode": "kits/marsh-opencode",
   "pi": "kits/marsh-pi",
   "shell": "kits/marsh-shell"
 }

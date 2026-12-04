@@ -43,7 +43,7 @@ agent's own login flow.
 ## Agents
 
 A session starts from a registered command whose Kit declares an ACP adapter
-(`com.docker.sandbox/acp@1`): `claude`, `codex`, and `pi` do. `marsh status
+(`com.docker.sandbox/acp@1`): `claude`, `codex`, `opencode`, and `pi` do. `marsh status
 --json` lists every command with `"acp": true` or `false`. See
 [Adding agents](#adding-agents).
 

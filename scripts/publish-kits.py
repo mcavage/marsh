@@ -273,7 +273,7 @@ def _git_paths(command, environment):
 
 PREPARED_SCHEMA = "marsh.prepared-kit-inputs/v2"
 BUNDLED = frozenset("kits/" + name for name in (
-    "marsh-shell", "marsh-claude", "marsh-codex", "marsh-pi"))
+    "marsh-shell", "marsh-claude", "marsh-codex", "marsh-opencode", "marsh-pi"))
 FIXTURE = "tests/acceptance/fixture"
 
 def admitted_inventory(source, budget=None):

@@ -20,11 +20,12 @@ themselves; see [Updates](#updates).
 |---|---|---|
 | `claude` | `marsh-claude` | Claude Code, and its ACP adapter |
 | `codex` | `marsh-codex` | OpenAI Codex CLI, and its ACP adapter |
+| `opencode` | `marsh-opencode` | OpenCode, and its built-in ACP server |
 | `pi` | `marsh-pi` | The Pi coding agent, and its ACP adapter |
 | `shell` | `marsh-shell` | A plain `/bin/sh`, with no credentials |
 | `hermes` | `marsh-hermes` | Hermes Agent, sharing the marsh home's skills folder |
 
-Releases pin the first four images by digest
+Releases pin the first five images by digest
 (`docker.io/mcavage/marsh-*@sha256:...`); the list is in the installed
 `libexec/marsh/commands.json`. `hermes` follows its `:stable` tag:
 a release build adds it shortly after the daemon first starts, which
@@ -70,9 +71,10 @@ provider:
 
 | Host command | Used by |
 |---|---|
-| `sbx secret set anthropic` | `claude` and `pi` |
-| `sbx secret set openai` | `codex`, `pi` |
-| `sbx secret set google`, `mistral`, `xai` | `pi` |
+| `sbx secret set anthropic` | `claude`, `opencode`, and `pi` |
+| `sbx secret set openai` | `codex`, `opencode`, and `pi` |
+| `sbx secret set google`, `mistral`, `xai` | `opencode` and `pi` |
+| `sbx secret set openrouter` | `opencode` |
 
 `sbx secret import` takes keys from your environment variables instead. The
 Claude and Codex Kits also accept an OAuth login that `sbx` holds. The `sbx`
