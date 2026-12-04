@@ -164,7 +164,7 @@ fn usage_value(value: Option<&OsString>) -> Result<String, String> {
         .filter(|parser| marsh_contracts::usage::PARSERS.contains(parser))
         .map(str::to_owned)
         .ok_or_else(|| {
-            "split: --usage needs a usage parser (claude-json, codex-jsonl, pi-jsonl)".into()
+            "split: --usage needs a usage parser (claude-json, codex-jsonl, pi-jsonl, opencode-jsonl)".into()
         })
 }
 

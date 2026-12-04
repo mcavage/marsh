@@ -160,8 +160,8 @@ docker buildx build --platform linux/arm64 --progress=quiet --build-arg CARGO_FE
   -f packaging/linux-arm64/Dockerfile .
 
 digest=$(printf 'a%.0s' $(seq 1 64))
-printf '{"claude":"example.test/claude@sha256:%s","codex":"example.test/codex@sha256:%s","pi":"example.test/pi@sha256:%s","shell":"example.test/shell@sha256:%s"}\n' \
-  "$digest" "$digest" "$digest" "$digest" > "$art/commands.json"
+printf '{"claude":"example.test/claude@sha256:%s","codex":"example.test/codex@sha256:%s","opencode":"example.test/opencode@sha256:%s","pi":"example.test/pi@sha256:%s","shell":"example.test/shell@sha256:%s"}\n' \
+  "$digest" "$digest" "$digest" "$digest" "$digest" > "$art/commands.json"
 printf 'example.test/shell@sha256:%s\n' "$digest" > "$art/guest-normal/shell-image"
 # dist.sh also requires the services engine image (S2); synthetic, like the shell image.
 tar -cf "$art/guest-normal/svc-engine.tar" -T /dev/null

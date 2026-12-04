@@ -136,6 +136,7 @@ const waits = [
   [{ depName: '@openai/codex', datasource: 'github-releases', manager: 'custom.regex' }, 'kits/marsh-codex/codex.yaml', '3 days'],
   [{ depName: '@agentclientprotocol/codex-acp', datasource: 'npm', manager: 'custom.regex' }, 'kits/marsh-codex/codex.yaml', '6 hours'],
   [{ depName: '@earendil-works/pi-coding-agent', datasource: 'npm', manager: 'custom.regex' }, 'kits/marsh-pi/pi.yaml', '6 hours'],
+  [{ depName: 'anomalyco/opencode', datasource: 'github-releases', manager: 'custom.regex' }, 'kits/marsh-opencode/opencode.yaml', '6 hours'],
 ];
 for (const [dep, packageFile, expected] of waits) {
   assert.equal(await age(dep, packageFile), expected, `${dep.depName} (not a trusted vendor) must wait ${expected}`);

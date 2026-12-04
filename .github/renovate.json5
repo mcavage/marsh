@@ -120,6 +120,15 @@
       depNameTemplate: "pi-acp",
       datasourceTemplate: "npm",
     },
+    {
+      description: "OpenCode release installed by the opencode Kit",
+      customType: "regex",
+      managerFilePatterns: ["/^kits/marsh-opencode/opencode\\.yaml$/"],
+      matchStrings: ["args:\\n  version:\\n    default: \"(?<currentValue>[^\"]+)\""],
+      depNameTemplate: "anomalyco/opencode",
+      datasourceTemplate: "github-releases",
+      extractVersionTemplate: "^v(?<version>.+)$",
+    },
   ],
 
   packageRules: [
@@ -213,6 +222,7 @@
         "@agentclientprotocol/claude-agent-acp",
         "@agentclientprotocol/codex-acp",
         "@earendil-works/pi-coding-agent",
+        "anomalyco/opencode",
         "pi-acp",
       ],
       // The same fast follow as the agent CLIs above, but these are not

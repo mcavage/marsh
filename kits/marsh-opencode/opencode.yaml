@@ -1,0 +1,139 @@
+# syntax=docker/sandbox-kit:3@sha256:11bb68806aef6a68d45c10c0c3b3dc86c2f794a296b5a933661d9dadf760b753
+schemaVersion: "3"
+displayName: OpenCode
+description: OpenCode coding agent with Anthropic, OpenAI, Google, Mistral, xAI, and OpenRouter access, and built-in ACP mode
+sourceUrl: https://github.com/anomalyco/opencode
+licenses: [MIT]
+
+kind: workload
+
+args:
+  version:
+    default: "2.4.4"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    description: OpenCode release to install
+    buildArg: OPENCODE_VERSION
+
+provides: ["opencode@${{ kit.args.version }}"]
+
+dockerfile: ./opencode.dockerfile
+
+capabilities:
+  - type: com.docker.sandbox/sbx@1
+
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - api.anthropic.com:443
+          - api.openai.com:443
+          - generativelanguage.googleapis.com:443
+          - api.mistral.ai:443
+          - api.x.ai:443
+          - openrouter.ai:443
+          - models.dev:443
+          - opencode.ai:443
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Anthropic API access
+    config:
+      service: anthropic
+      phase: runtime
+      apiKey:
+        name: ANTHROPIC_API_KEY
+        proxyManaged: true
+        inject:
+          - {domain: api.anthropic.com, header: x-api-key, format: "%s"}
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: OpenAI native API key (not ChatGPT OAuth)
+    config:
+      service: openai
+      phase: runtime
+      apiKey:
+        name: OPENAI_API_KEY
+        inject:
+          - {domain: api.openai.com, header: Authorization, format: "Bearer %s"}
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Google Gemini native API
+    config:
+      service: google
+      phase: runtime
+      apiKey:
+        name: GEMINI_API_KEY
+        inject:
+          - {domain: generativelanguage.googleapis.com, header: x-goog-api-key, format: "%s"}
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Mistral API
+    config:
+      service: mistral
+      phase: runtime
+      apiKey:
+        name: MISTRAL_API_KEY
+        inject:
+          - {domain: api.mistral.ai, header: Authorization, format: "Bearer %s"}
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: xAI API
+    config:
+      service: xai
+      phase: runtime
+      apiKey:
+        name: XAI_API_KEY
+        inject:
+          - {domain: api.x.ai, header: Authorization, format: "Bearer %s"}
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: OpenRouter API
+    config:
+      service: openrouter
+      phase: runtime
+      apiKey:
+        name: OPENROUTER_API_KEY
+        inject:
+          - {domain: openrouter.ai, header: Authorization, format: "Bearer %s"}
+
+  # ACP mode: the entrypoint's `--acp` runs OpenCode's built-in `opencode acp`
+  # behind the MCP Gateway / task-mcp proxy (`marsh run --acp opencode`).
+  - type: com.docker.sandbox/acp@1
+    config:
+      agent: opencode
+      command: ["/usr/local/bin/marsh-opencode", "--acp"]
+
+  # Non-interactive prompt verbs: how marsh's task tool starts OpenCode.
+  - type: com.docker.sandbox/agent-sessions@1
+    config:
+      prompt: ["run", "--standalone", "{{.Prompt}}"]
+  # marsh's model option for `task(model)` (`run --standalone PROMPT --model M`).
+  - type: org.marsh/agent-model@1
+    optional: true
+    config:
+      args: ["--model", "{{.Model}}"]
+      services: ["*"]   # multi-provider: any vendor whose key the host holds (`provider/model` ids)
+  # marsh's usage option for the task tool: `run PROMPT --format json` prints
+  # JSONL events (`text`, `step_finish` with tokens and cost), read with
+  # marsh's `opencode-jsonl` parser.
+  - type: org.marsh/agent-usage@1
+    optional: true
+    config:
+      args: ["--format", "json"]
+      parser: opencode-jsonl
+
+  # Where OpenCode reads shared skills, so the host's store reaches it.
+  - type: com.docker.sandbox/agent-skills@1
+    optional: true
+    config:
+      path: /home/agent/.agents/skills
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      filename: AGENTS.md
+      contentFile: ./opencode-context.md

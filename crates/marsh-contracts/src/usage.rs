@@ -24,8 +24,11 @@ pub const CODEX_JSONL: &str = "codex-jsonl";
 /// Pi's `--mode json` events: every assistant `message_end` `usage` (with
 /// its cost), and the last assistant message's text.
 pub const PI_JSONL: &str = "pi-jsonl";
+/// `OpenCode`'s `run --format json` events: every `step_finish` `tokens` and
+/// `cost`, and the last `text` part.
+pub const OPENCODE_JSONL: &str = "opencode-jsonl";
 /// The parsers marsh knows.
-pub const PARSERS: [&str; 3] = [CLAUDE_JSON, CODEX_JSONL, PI_JSONL];
+pub const PARSERS: [&str; 4] = [CLAUDE_JSON, CODEX_JSONL, PI_JSONL, OPENCODE_JSONL];
 
 /// A line longer than this is not read for usage (pi's streaming updates
 /// repeat the whole message; they are skipped without being buffered).
@@ -353,6 +356,7 @@ impl Collector {
         let wanted: &[&[u8]] = match self.parser {
             CLAUDE_JSON => &[b"result"],
             CODEX_JSONL => &[b"turn.completed", b"item.completed"],
+            OPENCODE_JSONL => &[b"text", b"step_finish", b"error"],
             _ => &[b"message_end"],
         };
         self.line_type().is_some_and(|kind| !wanted.contains(&kind))
@@ -364,6 +368,7 @@ impl Collector {
         let usage: &[u8] = match self.parser {
             CLAUDE_JSON => b"result",
             CODEX_JSONL => b"turn.completed",
+            OPENCODE_JSONL => b"step_finish",
             _ => b"message_end",
         };
         self.line_type().is_none_or(|kind| kind == usage)
@@ -387,6 +392,7 @@ impl Collector {
         match self.parser {
             CLAUDE_JSON => self.claude(&value),
             CODEX_JSONL => self.codex(&value),
+            OPENCODE_JSONL => self.opencode(&value),
             _ => self.pi(&value),
         }
     }
@@ -504,6 +510,45 @@ impl Collector {
         }
         if model.is_some() {
             usage.model = model;
+        }
+    }
+
+    fn opencode(&mut self, value: &serde_json::Value) {
+        match value["type"].as_str() {
+            Some("text") => {
+                if let Some(text) = value["part"]["text"].as_str()
+                    && !text.is_empty()
+                {
+                    self.message = Some(text.to_owned());
+                }
+            }
+            Some("error") => {
+                if self.message.is_none()
+                    && let Some(error) = value["error"]["message"].as_str()
+                    && !error.is_empty()
+                {
+                    self.message = Some(error.to_owned());
+                }
+            }
+            Some("step_finish") => {
+                let part = &value["part"];
+                let tokens = &part["tokens"];
+                if !tokens.is_object() {
+                    return;
+                }
+                let count = |value: &serde_json::Value, key: &str| value[key].as_u64().unwrap_or(0);
+                let input = count(tokens, "input");
+                let output = count(tokens, "output").saturating_add(count(tokens, "reasoning"));
+                let cached = count(&tokens["cache"], "read");
+                let write = count(&tokens["cache"], "write");
+                let cost = finite_cost(part.get("cost"));
+                let usage = self.usage();
+                usage.add_counts(input, output, cached, write);
+                if let Some(cost) = cost {
+                    usage.cost_usd = Some(round_cost(usage.cost_usd.unwrap_or(0.0) + cost));
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -625,6 +670,37 @@ mod tests {
                 cache_write_tokens: 4798,
                 cost_usd: Some(0.030_098),
                 source: PI_JSONL.into(),
+                unavailable: None,
+            })
+        );
+    }
+
+    #[test]
+    fn opencode_jsonl_reads_step_finish_tokens_cost_and_text() {
+        let output = concat!(
+            r#"{"type":"step_start","part":{"type":"step-start"}}"#,
+            "\n",
+            r#"{"type":"text","part":{"type":"text","text":"first"}}"#,
+            "\n",
+            r#"{"type":"step_finish","part":{"type":"step-finish","cost":0.001,"tokens":{"input":10,"output":2,"reasoning":3,"cache":{"read":4,"write":1}}}}"#,
+            "\n",
+            r#"{"type":"text","part":{"type":"text","text":"final"}}"#,
+            "\n",
+            r#"{"type":"step_finish","part":{"type":"step-finish","cost":0.002,"tokens":{"input":20,"output":5,"reasoning":0,"cache":{"read":6,"write":0}}}}"#,
+            "\n",
+        );
+        let captured = read(OPENCODE_JSONL, output);
+        assert_eq!(captured.message.as_deref(), Some("final"));
+        assert_eq!(
+            captured.usage,
+            Some(Usage {
+                model: None,
+                input_tokens: 30,
+                output_tokens: 10,
+                cached_tokens: 10,
+                cache_write_tokens: 1,
+                cost_usd: Some(0.003),
+                source: OPENCODE_JSONL.into(),
                 unavailable: None,
             })
         );

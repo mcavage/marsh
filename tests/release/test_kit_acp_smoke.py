@@ -119,6 +119,9 @@ FAKE_AGENT = textwrap.dedent(
         elif "CODEX_CONFIG" in os.environ:
             url, body = json.loads(os.environ["CODEX_CONFIG"])["openai_base_url"] + "/responses", {"stream": True}
             headers = {"authorization": f"Bearer {key}"}
+        elif "OPENCODE_CONFIG_CONTENT" in os.environ:
+            url, body = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])["provider"]["anthropic"]["options"]["baseURL"] + "/messages", {"stream": True}
+            headers = {"x-api-key": key}
         else:
             home = pathlib.Path(os.environ["FAKE_HOME"])
             [models] = home.glob(".pi*/agent/models.json")
@@ -366,11 +369,11 @@ class KitAcpSmoke(unittest.TestCase):
         self.assertEqual(len(self.runs()), 1)
 
     def test_a_packaged_agent_kit_without_an_acp_adapter_fails(self):
-        for name in ("claude", "codex", "pi"):
+        for name in ("claude", "codex", "opencode", "pi"):
             self.image(f"reg/{name}@sha256:1", None)
-        result = self.smoke(*(f"{name}=reg/{name}@sha256:1" for name in ("claude", "codex", "pi")))
+        result = self.smoke(*(f"{name}=reg/{name}@sha256:1" for name in ("claude", "codex", "opencode", "pi")))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        for name in ("claude", "codex", "pi"):
+        for name in ("claude", "codex", "opencode", "pi"):
             self.assertIn(f"FAILED {name}: marsh's {name} Kit declares no ACP adapter", result.stdout)
 
     @unittest.skipIf(yaml is None, "needs PyYAML (make test-tools runs this under the publisher venv)")
@@ -382,7 +385,7 @@ class KitAcpSmoke(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.calls(["buildx", "imagetools"]), [])
         entrypoints = {run["image"]: run["entrypoint"] for run in self.runs()}
-        for agent in ("claude", "codex", "pi"):
+        for agent in ("claude", "codex", "opencode", "pi"):
             self.assertEqual(entrypoints[f"marsh-validate/marsh-{agent}:validate"],
                              [f"/usr/local/bin/marsh-{agent}", "--acp"])
             self.assertRegex(result.stdout, rf"ok {agent}: .*session/prompt \(end_turn")
