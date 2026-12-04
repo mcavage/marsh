@@ -22,7 +22,7 @@ RUN case "$TARGETARCH" in \
       arm64) target=linux-arm64 ;; \
       *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac \
- && mkdir -p /out/usr/local/bin /out/usr/local/share/licenses/opencode \
+ && mkdir -p /out/usr/local/bin /out/usr/local/share/licenses/opencode /out/opt/marsh/opencode \
  && curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-${target}.tar.gz" \
       -o opencode.tar.gz \
  && tar -xzf opencode.tar.gz -C /out/usr/local/bin opencode \
@@ -34,6 +34,7 @@ RUN case "$TARGETARCH" in \
     esac \
  && curl -fsSL "https://raw.githubusercontent.com/anomalyco/opencode/v${OPENCODE_VERSION}/LICENSE" \
       -o /out/usr/local/share/licenses/opencode/LICENSE
+COPY --chmod=0644 mcp-gateway-proxy.mjs /out/opt/marsh/opencode/mcp-gateway-proxy.mjs
 
 # Docker Compose plugin, pinned with a SHA-256 (image-base/docker-compose.sh).
 # The image already has the docker CLI (docker-ce-cli from kit-vm.packages).
@@ -49,7 +50,7 @@ COPY dhi-notices /usr/local/share/licenses/marsh-dhi
 COPY --from=compose /out/ /usr/local/
 COPY --from=build /out/usr/local/bin/ /usr/local/bin/
 COPY --from=build /out/usr/local/share/licenses/ /usr/local/share/licenses/
-COPY --chmod=0644 mcp-gateway-proxy.mjs /opt/marsh/opencode/mcp-gateway-proxy.mjs
+COPY --from=build /out/opt/marsh/ /opt/marsh/
 COPY --chmod=0755 marsh-entrypoint.sh /usr/local/bin/marsh-opencode
 LABEL com.docker.sandboxes.start-docker=true
 # The marsh Kit contract this image implements (marsh_contracts::kit_source):
@@ -66,7 +67,8 @@ FROM image AS smoke
 USER root
 RUN --mount=type=bind,source=image-base/smoke.sh,target=/tmp/smoke.sh sh /tmp/smoke.sh node rg make gcc python3 python opencode \
  && docker --version && docker compose version \
- && pdftoppm -v 2>/dev/null && pdftotext -v 2>/dev/null
+ && pdftoppm -v 2>/dev/null && pdftotext -v 2>/dev/null \
+ && su -s /bin/sh agent -c 'test -r /opt/marsh/opencode/mcp-gateway-proxy.mjs'
 
 FROM image
 RUN --mount=type=bind,from=smoke,source=/smoke.ok,target=/tmp/smoke.ok test -f /tmp/smoke.ok
