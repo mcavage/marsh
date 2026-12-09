@@ -2,9 +2,9 @@
 # Engine, which runs this Kit's jobs from this same image), the POSIX text
 # tools and python3 (also as `python`), assembled from Debian packages in a -dev build stage
 # (image-base/assemble-packages.sh). The runtime image has no package manager.
-FROM dhi.io/debian-base:trixie@sha256:80a0897e009a3950d7f3dbe706bc793757a2116152bf8ffeddcb3dff464df0f1 AS base
+FROM dhi.io/debian-base:trixie@sha256:76217b8e9d0bdd993a11362216e7a7a4ed17a5dd409751b6fd18c01ecb5ed057 AS base
 
-FROM dhi.io/debian-base:trixie-dev@sha256:c0157ccf600227f3f7dd2e58136f4b924f32292773284d13496913ca43fd3258 AS packages
+FROM dhi.io/debian-base:trixie-dev@sha256:88e81eebaedfebdb241100cbbdf393aa5841fed895fdbd386720d733d6c66d23 AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
 COPY --from=base /etc/passwd /etc/group /base/etc/
 COPY image-base /tmp/marsh-image-base
@@ -12,7 +12,7 @@ RUN sh /tmp/marsh-image-base/assemble-packages.sh /base /rootfs @kit-vm @userlan
 
 # Docker Compose plugin, pinned with a SHA-256 (image-base/docker-compose.sh).
 # The image already has the docker CLI (docker-ce-cli from kit-vm.packages).
-FROM dhi.io/debian-base:trixie-dev@sha256:c0157ccf600227f3f7dd2e58136f4b924f32292773284d13496913ca43fd3258 AS compose
+FROM dhi.io/debian-base:trixie-dev@sha256:88e81eebaedfebdb241100cbbdf393aa5841fed895fdbd386720d733d6c66d23 AS compose
 ARG TARGETARCH
 COPY image-base/docker-compose.sh /tmp/docker-compose.sh
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
