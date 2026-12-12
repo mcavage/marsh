@@ -1645,3 +1645,47 @@ fn a_plain_stop_cancels_a_background_local_kit_create() {
     }
     assert!(pass.join().unwrap().is_err());
 }
+
+#[test]
+fn kit_mixins_pass_flags_and_retire_and_recreate_vm_when_changed() {
+    let model = StockModel::new();
+    let adapter = model.adapter();
+    let mut kit = KitFixture::published(KIT);
+
+    // First create with no mixins: no `--kit` flag, marker has legacy shape.
+    let first = adapter.ensure_kit_vm(&kit.spec).unwrap();
+    assert!(first.cold_started);
+    assert_eq!(first.mixins, Vec::new());
+    let first_create = model.calls_of("create").pop().unwrap();
+    assert!(first_create.value("--kit").is_none());
+
+    // Add a mixin with an argument: cached VM is invalidated, old VM is retired
+    // as a prior generation of this Kit, and the recreated VM receives `--kit`
+    // and `--kit-arg`.
+    kit.spec.mixins = vec![KitMixin {
+        source: "docker.io/example/gateway-mixin:latest".into(),
+        args: BTreeMap::from([("region".into(), "us-east-1".into())]),
+    }];
+    assert!(!adapter.revalidate_cached_kit(&kit.spec, &first).unwrap());
+    let second = adapter.ensure_kit_vm(&kit.spec).unwrap();
+    assert!(second.cold_started);
+    assert_eq!(second.mixins, kit.spec.mixins);
+    assert_eq!(model.count("create"), 2);
+    let second_create = model.calls_of("create").pop().unwrap();
+    assert_eq!(
+        second_create.value("--kit"),
+        Some("docker.io/example/gateway-mixin:latest")
+    );
+    assert_eq!(second_create.value("--kit-arg"), Some("region=us-east-1"));
+    assert!(adapter.revalidate_cached_kit(&kit.spec, &second).unwrap());
+
+    // Removing mixins retires and recreates cleanly back to the base VM.
+    kit.spec.mixins.clear();
+    assert!(!adapter.revalidate_cached_kit(&kit.spec, &second).unwrap());
+    let third = adapter.ensure_kit_vm(&kit.spec).unwrap();
+    assert!(third.cold_started);
+    assert_eq!(third.mixins, Vec::new());
+    assert_eq!(model.count("create"), 3);
+    let third_create = model.calls_of("create").pop().unwrap();
+    assert!(third_create.value("--kit").is_none());
+}

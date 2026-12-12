@@ -276,6 +276,14 @@ pub fn kit_vm_memory(job: u64, host: u64) -> Option<String> {
     (job > default).then(|| format!("{}m", job.min(most) / MIB))
 }
 
+/// One mixin Kit composed onto a Kit VM via `sbx create --kit`.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct KitMixin {
+    pub source: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub args: BTreeMap<String, String>,
+}
+
 /// Exact inputs needed to create or validate one reusable kit VM.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KitVmSpec {
@@ -286,6 +294,8 @@ pub struct KitVmSpec {
     /// use a neutral host directory; ephemeral Kits require their private HOME
     /// token. Host build/control artifacts never belong in that writable HOME.
     pub lifecycle_workspace: PathBuf,
+    /// Mixin Kits composed onto this Kit VM (`sbx create --kit`).
+    pub mixins: Vec<KitMixin>,
 }
 
 /// One VM this daemon's ownership map records, as stock SBX lists it now
@@ -350,6 +360,7 @@ pub struct ReadyKitVm {
     pub cold_started: bool,
     pub job_image: OciImage,
     pub worker_binary: PathBuf,
+    pub mixins: Vec<KitMixin>,
 }
 
 impl ReadyKitVm {
@@ -3266,6 +3277,7 @@ impl StockSbx {
             cold_started,
             job_image: image,
             worker_binary: spec.worker_binary.clone(),
+            mixins: spec.mixins.clone(),
         };
         self.ensure_worker_lease(&ready)?;
         // If stop was requested while initialization held the shared fence,
@@ -3312,6 +3324,13 @@ impl StockSbx {
             || expected_image.as_ref() != Some(&ready.job_image)
             || ready.worker_binary != spec.worker_binary
         {
+            return Ok(false);
+        }
+        if ready.mixins != spec.mixins {
+            if self.worker_lease_busy_and_live(&spec.name)? {
+                return Ok(true);
+            }
+            self.drop_worker_lease(&spec.name)?;
             return Ok(false);
         }
         let artifact = self.cached_worker_artifact_identity(&spec.worker_binary)?;
@@ -6035,6 +6054,7 @@ impl StockSbx {
                 ) {
                     arguments.extend([OsString::from("--memory"), OsString::from(memory)]);
                 }
+                append_kit_mixin_args(&mut arguments, &spec.mixins);
                 arguments.extend([
                     OsString::from("-e"),
                     selected_home_environment.clone(),
@@ -6129,20 +6149,21 @@ impl StockSbx {
             selected_home_environment.push(spec.lifecycle_workspace.as_os_str());
             let create = |skills_off: bool| {
                 let mut arguments = vec![
-                    OsStr::new("create"),
-                    OsStr::new("--name"),
-                    OsStr::new(&spec.name),
-                    OsStr::new("--pull"),
-                    OsStr::new("never"),
+                    OsString::from("create"),
+                    OsString::from("--name"),
+                    OsString::from(&spec.name),
+                    OsString::from("--pull"),
+                    OsString::from("never"),
                 ];
                 if skills_off {
-                    arguments.extend([OsStr::new("--skills"), OsStr::new("off")]);
+                    arguments.extend([OsString::from("--skills"), OsString::from("off")]);
                 }
+                append_kit_mixin_args(&mut arguments, &spec.mixins);
                 arguments.extend([
-                    OsStr::new("-e"),
-                    selected_home_environment.as_os_str(),
-                    source.as_os_str(),
-                    spec.lifecycle_workspace.as_os_str(),
+                    OsString::from("-e"),
+                    selected_home_environment.clone(),
+                    source.as_os_str().to_os_string(),
+                    spec.lifecycle_workspace.as_os_str().to_os_string(),
                 ]);
                 let mut invocation = self.invocation(arguments);
                 // Stock builds this source on the same host BuildKit as marsh's own
@@ -6276,6 +6297,7 @@ impl StockSbx {
                     cold_started: false,
                     job_image: image_id.clone(),
                     worker_binary: spec.worker_binary.clone(),
+                    mixins: spec.mixins.clone(),
                 };
                 self.local_resolutions
                     .lock()
@@ -6426,6 +6448,7 @@ impl StockSbx {
             cold_started: true,
             job_image: image_id.clone(),
             worker_binary: spec.worker_binary.clone(),
+            mixins: spec.mixins.clone(),
         };
         self.local_resolutions
             .lock()
@@ -7317,13 +7340,14 @@ impl StockSbx {
     /// identified the lifecycle workspace by device number wrote.
     fn published_kit_markers(spec: &KitVmSpec) -> Result<(String, String), SbxError> {
         let identity = spec.workload_kit.identity();
+        let prefix = kit_marker_prefix(identity, &spec.mixins);
         Ok((
             format!(
-                "kit:{identity}:{}",
+                "{prefix}{}",
                 selected_home_identity(&spec.lifecycle_workspace)?
             ),
             format!(
-                "kit:{identity}:{}",
+                "{prefix}{}",
                 legacy_home_identity(&spec.lifecycle_workspace)?
             ),
         ))
@@ -7334,16 +7358,15 @@ impl StockSbx {
         fingerprint: &str,
     ) -> Result<(String, String), SbxError> {
         let identity = spec.workload_kit.identity();
+        let prefix = kit_marker_prefix(identity, &spec.mixins);
         Ok((
-            local_kit_marker(
-                identity,
-                fingerprint,
-                &selected_home_identity(&spec.lifecycle_workspace)?,
+            format!(
+                "{prefix}{fingerprint}:{}",
+                selected_home_identity(&spec.lifecycle_workspace)?
             ),
-            local_kit_marker(
-                identity,
-                fingerprint,
-                &legacy_home_identity(&spec.lifecycle_workspace)?,
+            format!(
+                "{prefix}{fingerprint}:{}",
+                legacy_home_identity(&spec.lifecycle_workspace)?
             ),
         ))
     }
@@ -8973,10 +8996,6 @@ fn evict_kit_image_cache(directory: &Path, build: &LocalBuild) {
     let _ = fs::remove_file(&build.docker_archive);
 }
 
-fn local_kit_marker(identity: &str, fingerprint: &str, lifecycle_identity: &str) -> String {
-    format!("kit:{identity}:{fingerprint}:{lifecycle_identity}")
-}
-
 #[allow(clippy::case_sensitive_file_extension_comparisons)] // Stock DetectV3SourceKit is lowercase-only.
 fn local_v3_descriptor(source: &Path) -> Result<PathBuf, SbxError> {
     fn schema_version_three(value: &serde_yaml::Value) -> bool {
@@ -9288,17 +9307,57 @@ fn valid_image_id(value: &str) -> bool {
     })
 }
 
+fn append_kit_mixin_args(arguments: &mut Vec<OsString>, mixins: &[KitMixin]) {
+    for mixin in mixins {
+        arguments.extend([OsString::from("--kit"), OsString::from(&mixin.source)]);
+        for (key, value) in &mixin.args {
+            arguments.extend([
+                OsString::from("--kit-arg"),
+                OsString::from(format!("{key}={value}")),
+            ]);
+        }
+    }
+}
+
+fn kit_mixins_digest(mixins: &[KitMixin]) -> Option<String> {
+    if mixins.is_empty() {
+        return None;
+    }
+    let bytes = serde_json::to_vec(mixins).expect("KitMixin serializes");
+    Some(format!(
+        "sha256:{}",
+        marsh_contracts::process::hex(&Sha256::digest(bytes))
+    ))
+}
+
+fn kit_marker_prefix(identity: &str, mixins: &[KitMixin]) -> String {
+    match kit_mixins_digest(mixins) {
+        Some(digest) => format!("kit:{identity}:mixins:{digest}:"),
+        None => format!("kit:{identity}:"),
+    }
+}
+
 /// Whether `profile` is a marker some build wrote for the Kit `identity`'s own
-/// VM: `kit:IDENTITY:LIFECYCLE` (published) or
-/// `kit:IDENTITY:FINGERPRINT:LIFECYCLE` (local source), each part a sha256.
+/// VM: `kit:IDENTITY:[mixins:SHA256:]LIFECYCLE` (published) or
+/// `kit:IDENTITY:[mixins:SHA256:]FINGERPRINT:LIFECYCLE` (local source), each
+/// part a sha256.
 fn is_prior_kit_profile(profile: &str, identity: &str) -> bool {
-    let Some(rest) = profile
+    let Some(mut rest) = profile
         .strip_prefix("kit:")
         .and_then(|rest| rest.strip_prefix(identity))
         .and_then(|rest| rest.strip_prefix(':'))
     else {
         return false;
     };
+    if let Some(after_mixins) = rest.strip_prefix("mixins:sha256:") {
+        let Some((digest, tail)) = after_mixins.split_once(':') else {
+            return false;
+        };
+        if !valid_image_id(&format!("sha256:{digest}")) {
+            return false;
+        }
+        rest = tail;
+    }
     valid_image_id(rest)
         || rest
             .strip_prefix("sha256:")

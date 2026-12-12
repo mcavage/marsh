@@ -136,6 +136,33 @@ Jobs started after you save get the new list; jobs already running keep the
 directories they started with. Child jobs inherit their parent's extra
 directories. Agents in a split do not receive extra directories.
 
+## Compose mixin Kits and environment variables
+
+The same `sbxenv.yaml`, `sbxenv.d/*.yaml`, and `sbxenvs/NAME.yaml` files also
+accept the standard `kits` and `env` fields:
+
+```yaml
+schemaVersion: "1"
+kits:
+  - docker.io/example/my-mixin:latest
+  - source: ./local-mixin
+    args:
+      region: us-east-1
+env:
+  CUSTOM_BASE_URL: https://example.internal/v1
+```
+
+- **`kits`** composes mixin Kits onto Kit VMs via `sbx create --kit` (and
+  `--kit-arg` for `args`). Entries may be bare references or `{source, args}`
+  mappings. Relative local paths (`./…`, `../…`, or `*.zip`) resolve against
+  the YAML file's folder and must sit outside `~/.marsh/home`. Duplicate
+  sources coalesce across layers (later `args` win per key). Changing `kits`
+  recreates idle Kit VMs on next use; busy VMs keep running until idle.
+- **`env`** adds non-reserved environment variables to Kit jobs (later layers
+  win per key; daemon `config.env` overrides them; reserved `MARSH_*` and
+  proxy/home variables are refused). Changes apply to the next job without a
+  VM restart.
+
 ## Check what marsh is using
 
 marsh keeps the last configuration that passed its checks. If you save a file

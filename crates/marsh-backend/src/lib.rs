@@ -984,8 +984,29 @@ impl StockDaemonBackend {
         None
     }
 
-    /// The VM does not depend on the environment files: they change while it
-    /// runs, and servers are loaded into it (`sbxenv.rs`).
+    /// Job environment rules for `command`: `sbxenv`'s `env:` entries sit
+    /// underneath the daemon's own `config.env.set` (and respect
+    /// `config.env.drop`), and win over ambient inherited shell variables.
+    /// Ephemeral-home sessions skip `sbxenv` additions.
+    fn job_environment_rules(
+        &self,
+        command: &str,
+        ephemeral_home: bool,
+    ) -> config::EnvironmentConfig {
+        let mut rules = self.config.env.clone();
+        if ephemeral_home {
+            return rules;
+        }
+        for (name, value) in self.environment(command).env {
+            if !rules.drop.contains(&name) {
+                rules.set.entry(name).or_insert_with(|| value.into_bytes());
+            }
+        }
+        rules
+    }
+
+    /// The VM does not depend on MCP servers or extra mounts in the environment
+    /// files (they reload live), but mixin `kits` are composed at VM creation.
     fn kit_spec_for_workload(&self, workload: NativeKitRef) -> Result<KitVmSpec, DaemonError> {
         let name = self
             .sbx
@@ -1009,11 +1030,13 @@ impl StockDaemonBackend {
         fs::create_dir_all(&lifecycle_workspace)?;
         fs::set_permissions(&lifecycle_workspace, fs::Permissions::from_mode(0o700))?;
         selected_home_identity(&lifecycle_workspace).map_err(backend_error)?;
+        let mixins = self.environment_for_workload(workload.identity()).kits;
         Ok(KitVmSpec {
             name,
             worker_binary: self.config.worker_binary.clone(),
             workload_kit: workload,
             lifecycle_workspace,
+            mixins,
         })
     }
 
@@ -2462,6 +2485,8 @@ impl DaemonBackend for StockDaemonBackend {
             })?;
         let vm_ready_at = Instant::now();
         self.register_worker(&store, &vm)?;
+        let env_rules =
+            self.job_environment_rules(&request.command, request.session.ephemeral_home);
         // `run --acp` and ACP sessions run the adapter the Kit declares,
         // read once the Kit is prepared (a local Kit's build is cached then).
         let acp = if request.acp {
@@ -2473,8 +2498,7 @@ impl DaemonBackend for StockDaemonBackend {
             })?;
             // The adapter's variables join the job's: the whole must still be
             // a valid environment, checked before the job is recorded.
-            let (mut merged, _) =
-                merge_exported_environment(&request.environment, &self.config.env)?;
+            let (mut merged, _) = merge_exported_environment(&request.environment, &env_rules)?;
             merged.extend(
                 acp.env
                     .iter()
@@ -2615,7 +2639,7 @@ impl DaemonBackend for StockDaemonBackend {
             ("MARSH_SELECTED_HOME".into(), home),
         ]);
         let (mut exported_environment, omitted) =
-            merge_exported_environment(&request.environment, &self.config.env)?;
+            merge_exported_environment(&request.environment, &env_rules)?;
         if let Some(acp) = &acp {
             exported_environment.extend(
                 acp.env
@@ -9017,6 +9041,7 @@ mod tests {
             ))
             .unwrap(),
             worker_binary: home.path().join("worker"),
+            mixins: Vec::new(),
         };
         let grant = AdmittedHostGrant::open(
             source.path().canonicalize().unwrap(),
@@ -9055,6 +9080,7 @@ mod tests {
             ))
             .unwrap(),
             worker_binary: home.join("worker"),
+            mixins: Vec::new(),
         }
     }
 
@@ -9427,6 +9453,7 @@ mod tests {
             cold_started: false,
             job_image: marsh_contracts::OciImage::parse(kit_ref.clone()).unwrap(),
             worker_binary: "/tmp/test-marsh-worker".into(),
+            mixins: Vec::new(),
         };
         let status = public_worker_status(&store, &vm);
         assert_eq!(status.kit_ref, kit_ref);
@@ -9718,6 +9745,7 @@ mod tests {
                 cold_started: false,
                 job_image: workload.workload_image().unwrap().clone(),
                 worker_binary: spec.worker_binary.clone(),
+                mixins: spec.mixins.clone(),
             },
         );
 
