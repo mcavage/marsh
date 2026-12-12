@@ -9,7 +9,7 @@ use marsh_contracts::MountAccess;
 use marsh_daemon::{
     DaemonError, DaemonStore, SbxenvError, SbxenvStatus, ServerAttachment, SessionSpec,
 };
-use marsh_sbx::{AdmittedHostGrant, McpServer, ReadyKitVm, SbxError};
+use marsh_sbx::{AdmittedHostGrant, KitMixin, McpServer, ReadyKitVm, SbxError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -25,6 +25,8 @@ use std::{
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 const MAX_MOUNTS: usize = 16;
 const MAX_SERVERS: usize = 32;
+const MAX_KITS: usize = 16;
+const MAX_ENV: usize = 64;
 const MAX_DROPINS: usize = 64;
 /// A rejected configuration is re-examined at most this often while its files
 /// stay unchanged (a missing directory may have been created meanwhile).
@@ -34,6 +36,8 @@ const ERROR_RETRY: Duration = Duration::from_secs(5);
 pub(crate) struct Environment {
     pub mounts: Vec<Workspace>,
     pub servers: Vec<McpServer>,
+    pub kits: Vec<KitMixin>,
+    pub env: BTreeMap<String, String>,
 }
 
 /// One validated snapshot of every environment file.
@@ -141,6 +145,25 @@ struct Document {
     mounts: Vec<Workspace>,
     #[serde(default)]
     mcp: Mcp,
+    #[serde(default)]
+    kits: Vec<RawKitEntry>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawKitEntry {
+    Source(String),
+    Mapping(RawKitMapping),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKitMapping {
+    source: String,
+    #[serde(default)]
+    args: BTreeMap<String, String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -150,9 +173,67 @@ struct Mcp {
     servers: Vec<McpServer>,
 }
 
+fn valid_kit_arg_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn anchor_kit_source(source: &str, file: &Path) -> Result<String, DaemonError> {
+    if source.is_empty()
+        || source.starts_with('-')
+        || source
+            .bytes()
+            .any(|byte| byte == 0 || byte.is_ascii_control() || byte.is_ascii_whitespace())
+    {
+        return Err(invalid(
+            file,
+            "kit source must be a non-empty reference without whitespace or leading '-'",
+        ));
+    }
+    let relative = matches!(source, "." | "..")
+        || source.starts_with("./")
+        || source.starts_with("../")
+        || (Path::new(source)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+            && !source.contains("://")
+            && !source.starts_with('/'));
+    if source.starts_with('~') || ((relative || source.starts_with('/')) && source.contains('$')) {
+        return Err(invalid(
+            file,
+            "kit paths must be literal paths (no variable or ~ expansion)",
+        ));
+    }
+    if relative {
+        let joined = file.parent().expect("environment has parent").join(source);
+        let canonical =
+            fs::canonicalize(&joined).map_err(|error| invalid(file, &error.to_string()))?;
+        return canonical
+            .into_os_string()
+            .into_string()
+            .map_err(|_| invalid(file, "kit path must be valid UTF-8"));
+    }
+    if source.starts_with('/') {
+        let canonical =
+            fs::canonicalize(source).map_err(|error| invalid(file, &error.to_string()))?;
+        return canonical
+            .into_os_string()
+            .into_string()
+            .map_err(|_| invalid(file, "kit path must be valid UTF-8"));
+    }
+    Ok(source.to_owned())
+}
+
 impl Environment {
     pub fn is_empty(&self) -> bool {
-        self.mounts.is_empty() && self.servers.is_empty()
+        self.mounts.is_empty()
+            && self.servers.is_empty()
+            && self.kits.is_empty()
+            && self.env.is_empty()
     }
 
     pub fn fingerprint(&self) -> String {
@@ -193,7 +274,7 @@ impl Environment {
             invalid(
                 path,
                 &format!(
-                    "{error}; supported fields: schemaVersion, mcp.servers, additionalWorkspaces"
+                    "{error}; supported fields: schemaVersion, mcp.servers, additionalWorkspaces, kits, env"
                 ),
             )
         })?;
@@ -235,7 +316,24 @@ impl Environment {
             }
             self.mounts.push(mount);
         }
-        for server in document.mcp.servers {
+        self.append_servers(path, document.mcp.servers)?;
+        self.append_kits(path, document.kits)?;
+        self.append_env(path, document.env)?;
+        if self.mounts.len() > MAX_MOUNTS
+            || self.servers.len() > MAX_SERVERS
+            || self.kits.len() > MAX_KITS
+            || self.env.len() > MAX_ENV
+        {
+            return Err(invalid(
+                path,
+                "at most 16 additional workspaces, 32 MCP servers, 16 kits, and 64 environment variables per Kit",
+            ));
+        }
+        Ok(())
+    }
+
+    fn append_servers(&mut self, path: &Path, servers: Vec<McpServer>) -> Result<(), DaemonError> {
+        for server in servers {
             server.validate().map_err(backend_error)?;
             if self
                 .servers
@@ -249,11 +347,64 @@ impl Environment {
             }
             self.servers.push(server);
         }
-        if self.mounts.len() > MAX_MOUNTS || self.servers.len() > MAX_SERVERS {
-            return Err(invalid(
-                path,
-                "at most 16 additional workspaces and 32 MCP servers per Kit",
-            ));
+        Ok(())
+    }
+
+    fn append_kits(&mut self, path: &Path, entries: Vec<RawKitEntry>) -> Result<(), DaemonError> {
+        for entry in entries {
+            let (raw_source, args) = match entry {
+                RawKitEntry::Source(source) => (source, BTreeMap::new()),
+                RawKitEntry::Mapping(mapping) => (mapping.source, mapping.args),
+            };
+            let source = anchor_kit_source(&raw_source, path)?;
+            for (name, value) in &args {
+                if !valid_kit_arg_name(name) {
+                    return Err(invalid(
+                        path,
+                        &format!("kit argument {name:?} must match [A-Za-z_][A-Za-z0-9_-]*"),
+                    ));
+                }
+                if value
+                    .bytes()
+                    .any(|byte| byte == 0 || byte.is_ascii_control())
+                {
+                    return Err(invalid(
+                        path,
+                        &format!("kit argument {name:?} value must not contain control characters"),
+                    ));
+                }
+            }
+            if let Some(existing) = self.kits.iter_mut().find(|kit| kit.source == source) {
+                existing.args.extend(args);
+            } else {
+                self.kits.push(KitMixin { source, args });
+            }
+        }
+        Ok(())
+    }
+
+    fn append_env(
+        &mut self,
+        path: &Path,
+        entries: BTreeMap<String, String>,
+    ) -> Result<(), DaemonError> {
+        for (name, value) in entries {
+            if marsh_contracts::reserved_exported_environment_name(&name)
+                || marsh_contracts::placement_bound_environment_name(&name)
+            {
+                return Err(invalid(
+                    path,
+                    &format!("environment variable {name:?} is reserved by marsh"),
+                ));
+            }
+            let one = BTreeMap::from([(name.clone(), value.as_bytes().to_vec())]);
+            marsh_contracts::validate_exported_environment(&one).map_err(|_| {
+                invalid(
+                    path,
+                    &format!("environment variable {name:?} has an invalid name or value"),
+                )
+            })?;
+            self.env.insert(name, value);
         }
         Ok(())
     }
@@ -420,6 +571,16 @@ impl StockDaemonBackend {
                     return Err(invalid(
                         &directory,
                         "the same host-global MCP name has different definitions across Kits",
+                    ));
+                }
+            }
+            let guest_home = scope.join("home");
+            for kit in &environment.kits {
+                let candidate = Path::new(&kit.source);
+                if candidate.is_absolute() && overlaps(candidate, &guest_home) {
+                    return Err(invalid(
+                        &scope,
+                        "local mixin kit path must be outside the managed HOME",
                     ));
                 }
             }
@@ -657,13 +818,25 @@ impl StockDaemonBackend {
             .ready_kits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
+            .iter()
+            .map(|(key, vm)| (key.clone(), vm.clone()))
             .collect::<Vec<_>>();
         let mut pending = false;
-        for vm in vms {
+        for (key, vm) in vms {
             // Recovery owns quarantined VMs; a reload must not configure them.
             if self.vm_quarantined(store, &vm.name) {
+                continue;
+            }
+            let environment = self.environment_for_workload(&vm.kit_ref);
+            if vm.mixins != environment.kits {
+                if store.worker_busy(&vm.name) {
+                    pending = true;
+                } else {
+                    self.ready_kits
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&key);
+                }
                 continue;
             }
             match self.configure_prepared_mcp(&vm, false, store) {
@@ -682,6 +855,25 @@ impl StockDaemonBackend {
     pub(crate) fn environment(&self, command: &str) -> Environment {
         let loaded = self.sbxenv_loaded();
         loaded.layers.get(command).unwrap_or(&loaded.shared).clone()
+    }
+
+    pub(crate) fn environment_for_workload(&self, workload_identity: &str) -> Environment {
+        let loaded = self.sbxenv_loaded();
+        loaded
+            .layers
+            .iter()
+            .find_map(|(name, environment)| {
+                self.registered_kit(name)
+                    .ok()
+                    .filter(|kit| {
+                        workload_identity == kit.workload.identity()
+                            || workload_identity
+                                .strip_prefix(kit.workload.identity())
+                                .is_some_and(|rest| rest.starts_with('@'))
+                    })
+                    .map(|_| environment.clone())
+            })
+            .unwrap_or_else(|| loaded.shared.clone())
     }
 
     pub(crate) fn dynamic_protected_roots(&self) -> Vec<PathBuf> {
@@ -709,14 +901,16 @@ impl StockDaemonBackend {
         session: &SessionSpec,
         environment: &Environment,
     ) -> Result<(Environment, Vec<(PathBuf, bool)>), DaemonError> {
+        let mut inside = Vec::new();
+        if session.ephemeral_home {
+            return Ok((Environment::default(), inside));
+        }
         let mut fitted = Environment {
             mounts: Vec::new(),
             servers: environment.servers.clone(),
+            kits: environment.kits.clone(),
+            env: environment.env.clone(),
         };
-        let mut inside = Vec::new();
-        if session.ephemeral_home {
-            return Ok((fitted, inside));
-        }
         let project = session.launch_directory.canonicalize()?;
         let home = session.home_backing.canonicalize()?;
         for mount in &environment.mounts {
@@ -958,23 +1152,7 @@ impl StockDaemonBackend {
     ) -> Result<bool, DaemonError> {
         // Compare the captured workload against its registered authority; do not
         // re-fingerprint live source files while finishing a preparation.
-        let loaded = self.sbxenv_loaded();
-        let environment = loaded
-            .layers
-            .iter()
-            .find_map(|(name, environment)| {
-                self.registered_kit(name)
-                    .ok()
-                    .filter(|kit| {
-                        vm.kit_ref == kit.workload.identity()
-                            || vm
-                                .kit_ref
-                                .strip_prefix(kit.workload.identity())
-                                .is_some_and(|rest| rest.starts_with('@'))
-                    })
-                    .map(|_| environment.clone())
-            })
-            .unwrap_or_else(|| loaded.shared.clone());
+        let environment = self.environment_for_workload(&vm.kit_ref);
         self.configure_kit_mcp(vm, fresh, &environment, store.worker_busy(&vm.name))
     }
 
@@ -1349,5 +1527,111 @@ mod tests {
                 .to_string()
                 .contains("aliases")
         );
+    }
+
+    #[test]
+    fn kits_and_env_layer_coalesce_anchor_and_validate() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = root.path().canonicalize().unwrap();
+        let mixin_dir = scope.join("local-mixin");
+        fs::create_dir_all(&mixin_dir).unwrap();
+        fs::create_dir_all(scope.join("sbxenv.d")).unwrap();
+        fs::create_dir_all(scope.join("sbxenvs")).unwrap();
+
+        fs::write(
+            scope.join("sbxenv.yaml"),
+            "schemaVersion: '1'\nkits:\n  - docker.io/example/base-mixin:1\n  - ./local-mixin\nenv:\n  SHARED_VAR: from-base\n  OVERRIDE_ME: base\n",
+        )
+        .unwrap();
+        fs::write(
+            scope.join("sbxenv.d/10-extra.yaml"),
+            "schemaVersion: '1'\nkits:\n  - source: docker.io/example/base-mixin:1\n    args:\n      region: us-east-1\nenv:\n  OVERRIDE_ME: dropin\n",
+        )
+        .unwrap();
+        fs::write(
+            scope.join("sbxenvs/pi.yaml"),
+            "schemaVersion: '1'\nkits:\n  - source: docker.io/example/base-mixin:1\n    args:\n      region: eu-west-1\n      tier: gold\n  - docker.io/example/pi-only:latest\nenv:\n  OVERRIDE_ME: pi\n  PI_ONLY: '1'\n",
+        )
+        .unwrap();
+
+        let configured = backend(&scope).with_sbxenvs().unwrap();
+        let pi = configured.environment("pi");
+        assert_eq!(
+            pi.kits,
+            vec![
+                KitMixin {
+                    source: "docker.io/example/base-mixin:1".into(),
+                    args: BTreeMap::from([
+                        ("region".into(), "eu-west-1".into()),
+                        ("tier".into(), "gold".into()),
+                    ]),
+                },
+                KitMixin {
+                    source: mixin_dir.display().to_string(),
+                    args: BTreeMap::new(),
+                },
+                KitMixin {
+                    source: "docker.io/example/pi-only:latest".into(),
+                    args: BTreeMap::new(),
+                },
+            ]
+        );
+        assert_eq!(
+            pi.env,
+            BTreeMap::from([
+                ("OVERRIDE_ME".into(), "pi".into()),
+                ("PI_ONLY".into(), "1".into()),
+                ("SHARED_VAR".into(), "from-base".into()),
+            ])
+        );
+
+        let codex = configured.environment("codex");
+        assert_eq!(codex.kits.len(), 2);
+        assert_eq!(
+            codex.kits[0].args.get("region").map(String::as_str),
+            Some("us-east-1")
+        );
+        assert_eq!(
+            codex.env.get("OVERRIDE_ME").map(String::as_str),
+            Some("dropin")
+        );
+        assert!(!codex.env.contains_key("PI_ONLY"));
+
+        // `kit_spec` carries the workload's mixins and `job_environment_rules` merges `env`
+        // under daemon `config.env.set` (and skips it for ephemeral homes).
+        let spec = configured.kit_spec("pi").unwrap();
+        assert_eq!(spec.mixins, pi.kits);
+        let rules = configured.job_environment_rules("pi", false);
+        assert_eq!(
+            rules.set.get("OVERRIDE_ME").map(Vec::as_slice),
+            Some(b"pi".as_slice())
+        );
+        let ephemeral_rules = configured.job_environment_rules("pi", true);
+        assert!(!ephemeral_rules.set.contains_key("OVERRIDE_ME"));
+    }
+
+    #[test]
+    fn invalid_kits_and_reserved_env_vars_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = root.path().canonicalize().unwrap();
+        let guest_mixin = scope.join("home/evil-mixin");
+        fs::create_dir_all(&guest_mixin).unwrap();
+        let file = scope.join("sbxenv.yaml");
+
+        for document in [
+            "schemaVersion: '1'\nkits:\n  - --bad-flag\n".to_owned(),
+            "schemaVersion: '1'\nkits:\n  - ''\n".to_owned(),
+            "schemaVersion: '1'\nkits:\n  - 'has space'\n".to_owned(),
+            "schemaVersion: '1'\nkits:\n  - ~/home-mixin\n".to_owned(),
+            "schemaVersion: '1'\nkits:\n  - source: docker.io/a/b:1\n    arg: oops\n".to_owned(),
+            "schemaVersion: '1'\nkits:\n  - source: docker.io/a/b:1\n    args:\n      bad.name: x\n".to_owned(),
+            format!("schemaVersion: '1'\nkits:\n  - {}\n", guest_mixin.display()),
+            "schemaVersion: '1'\nenv:\n  MARSH_HOME: /tmp/x\n".to_owned(),
+            "schemaVersion: '1'\nenv:\n  HTTP_PROXY: http://evil\n".to_owned(),
+            "schemaVersion: '1'\nenv:\n  HOME: /tmp/x\n".to_owned(),
+        ] {
+            fs::write(&file, &document).unwrap();
+            assert!(backend(&scope).with_sbxenvs().is_err(), "{document}");
+        }
     }
 }

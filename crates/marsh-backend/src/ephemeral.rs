@@ -70,6 +70,7 @@ impl StockDaemonBackend {
         // Reusing the private leaf also for the implicit Kit Create workspace
         // avoids a new ordinary kit-lifecycle history row for every session.
         spec.lifecycle_workspace.clone_from(&session.home_backing);
+        spec.mixins.clear();
         self.ephemeral_kits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -1909,6 +1909,7 @@ mod tests {
                 cold_started: false,
                 job_image: spec.workload_kit.workload_image().unwrap().clone(),
                 worker_binary: spec.worker_binary.clone(),
+                mixins: spec.mixins.clone(),
             },
         );
         lab.backend.kit_validation_flights.lock().unwrap().insert(
@@ -2483,6 +2484,7 @@ mod tests {
                     cold_started: false,
                     job_image: spec.workload_kit.workload_image().unwrap().clone(),
                     worker_binary: spec.worker_binary.clone(),
+                    mixins: spec.mixins.clone(),
                 },
             );
             let mut flights = backend.kit_validation_flights.lock().unwrap();

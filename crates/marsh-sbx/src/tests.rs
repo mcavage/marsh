@@ -135,6 +135,7 @@ impl KitFixture {
             worker_binary: worker_artifacts(dir.path()),
             workload_kit: workload_ref(),
             lifecycle_workspace: directory(dir.path(), "home"),
+            mixins: Vec::new(),
         };
         Self { dir, spec }
     }
@@ -148,6 +149,7 @@ impl KitFixture {
             worker_binary: worker_artifacts(dir.path()),
             workload_kit: NativeKitRef::local_v3_source(source).unwrap(),
             lifecycle_workspace: directory(dir.path(), "home"),
+            mixins: Vec::new(),
         };
         Self { dir, spec }
     }
@@ -313,6 +315,7 @@ fn kit_vm(name: &str) -> ReadyKitVm {
         cold_started: false,
         job_image: workload_ref().workload_image().unwrap().clone(),
         worker_binary: "/unused/marsh-worker".into(),
+        mixins: Vec::new(),
     }
 }
 
