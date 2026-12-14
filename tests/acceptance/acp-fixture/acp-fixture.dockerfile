@@ -3,7 +3,7 @@
 # in a -dev build stage (packaging/image-base/assemble-packages.sh).
 FROM dhi.io/node:26-debian13@sha256:6f16981930549a2566f40704a89f93fa9aba484d9dcc97d60923296abc311745 AS base
 
-FROM dhi.io/debian-base:trixie-dev@sha256:5fbec5f3752775a7026a08cabab0b484b5286d808adc207538a97422c92fcd5f AS packages
+FROM dhi.io/debian-base:trixie-dev@sha256:7f93e95654f1ada1c63949fccc4dc90ebc69cbf0b77ee9ea76ea5055962f0cbe AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
 COPY --from=base /etc/passwd /etc/group /base/etc/
 COPY image-base /tmp/marsh-image-base
