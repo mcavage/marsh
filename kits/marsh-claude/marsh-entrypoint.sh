@@ -19,6 +19,10 @@ case "$selected" in
 esac
 export HOME=$selected
 
+case "${SBX_CRED_GITHUB_MODE:-none}" in
+  apikey) [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || export GH_TOKEN=proxy-managed ;;
+esac
+
 # Docker Sandboxes reports SBX_CRED_ANTHROPIC_MODE as apikey or none, never
 # oauth: a Mac whose only Anthropic credential is a claude.ai login shows as
 # none. The sentinel credentials file the engine writes for that login goes to
@@ -139,7 +143,16 @@ fi
 # Claude Code through claude-cli.sh, which disables Claude's Bash sandbox.
 if [ "${1:-}" = --acp ]; then
   shift
-  printf 'marsh-auth-mode=%s\n' "$anthropic_mode" >&2
+  acp_auth_mode=$anthropic_mode
+  if [ "$acp_auth_mode" = none ] && {
+    [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] ||
+    [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -n "${ANTHROPIC_BASE_URL:-}" ] ||
+    [ -n "${CLAUDE_CODE_USE_BEDROCK:-}" ] || [ -n "${CLAUDE_CODE_USE_VERTEX:-}" ] ||
+    [ -n "${CLAUDE_CODE_USE_FOUNDRY:-}" ];
+  }; then
+    acp_auth_mode=env
+  fi
+  printf 'marsh-auth-mode=%s\n' "$acp_auth_mode" >&2
   case "$anthropic_mode" in
     apikey) export ANTHROPIC_API_KEY=proxy-managed ;;
   esac

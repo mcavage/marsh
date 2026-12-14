@@ -43,6 +43,9 @@ capabilities:
           # WebSocket open here so claude.ai and the mobile app can
           # drive this session.
           - bridge.claudeusercontent.com:443
+          - api.github.com:443
+          - github.com:443
+          - raw.githubusercontent.com:443
 
   # Declaring both apiKey and oauth means "whichever the host has bound":
   # the engine derives the mode from host credential state and the
@@ -108,6 +111,19 @@ capabilities:
               expiresAt: "{{.ExpiresAt}}"
               scopes: "{{.Scopes}}"
             primaryApiKey: "{{.PrimaryApiKey}}"
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: GitHub API and CLI access (gh)
+    config:
+      service: github
+      phase: runtime
+      apiKey:
+        name: GH_TOKEN
+        inject:
+          - {domain: api.github.com, header: Authorization, format: "Bearer %s"}
+          - {domain: github.com, header: Authorization, format: "Bearer %s"}
+          - {domain: raw.githubusercontent.com, header: Authorization, format: "Bearer %s"}
 
   # The session control surface: how a harness drives claude without a
   # human at the terminal. Argv tails append to the entrypoint the way

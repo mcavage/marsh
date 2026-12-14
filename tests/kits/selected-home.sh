@@ -17,6 +17,7 @@ unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN \
   ANTHROPIC_CONFIG_DIR \
   ANTHROPIC_BASE_URL CLAUDE_CONFIG_DIR CLAUDE_CODE_USE_BEDROCK \
   CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY OPENAI_API_KEY \
+  GH_TOKEN GITHUB_TOKEN SBX_CRED_GITHUB_MODE \
   SBX_CRED_ANTHROPIC_MODE SBX_CRED_OPENAI_MODE MCP_GATEWAY_URL \
   MCP_SENTINEL_TOKEN_NAME MARSH_TEST_CLAUDE_OAUTH_PROBE
 bin="$root/bin"
@@ -30,6 +31,7 @@ printf '%s\n' "$HOME" >"$MARSH_TEST_CAPTURE/home"
 printf '%s\n' "$@" >"$MARSH_TEST_CAPTURE/args"
 printf '%s\n' "${ANTHROPIC_API_KEY:-}" >"$MARSH_TEST_CAPTURE/anthropic-key"
 printf '%s\n' "${CLAUDE_CODE_OAUTH_TOKEN:-}" >"$MARSH_TEST_CAPTURE/claude-oauth-token"
+printf '%s\n' "${GH_TOKEN:-}" >"$MARSH_TEST_CAPTURE/gh-token"
 EOF
   chmod 755 "$bin/$name"
 }
@@ -812,6 +814,35 @@ if MARSH_SELECTED_HOME=relative sh kits/marsh-pi/marsh-entrypoint.sh >/dev/null 
   echo 'relative selected home unexpectedly accepted' >&2
   exit 1
 fi
+
+# GitHub CLI proxy sentinel: exported only when SBX holds a github credential
+# and the caller has not supplied GH_TOKEN / GITHUB_TOKEN of its own.
+mkdir -p "$root/gh-capture" "$root/gh-home"
+PATH="$bin:$PATH" \
+  MARSH_TEST_CAPTURE="$root/gh-capture" \
+  MARSH_SELECTED_HOME="$root/gh-home" \
+  SBX_CRED_GITHUB_MODE=apikey \
+  sh kits/marsh-pi/marsh-entrypoint.sh --version
+test "$(cat "$root/gh-capture/gh-token")" = proxy-managed
+PATH="$bin:$PATH" \
+  MARSH_TEST_CAPTURE="$root/gh-capture" \
+  MARSH_SELECTED_HOME="$root/gh-home" \
+  SBX_CRED_GITHUB_MODE=none \
+  sh kits/marsh-pi/marsh-entrypoint.sh --version
+test -z "$(cat "$root/gh-capture/gh-token")"
+PATH="$bin:$PATH" \
+  MARSH_TEST_CAPTURE="$root/gh-capture" \
+  MARSH_SELECTED_HOME="$root/gh-home" \
+  SBX_CRED_GITHUB_MODE=apikey \
+  GH_TOKEN=user-token \
+  sh kits/marsh-pi/marsh-entrypoint.sh --version
+test "$(cat "$root/gh-capture/gh-token")" = user-token
+PATH="$bin:$PATH" \
+  MARSH_TEST_CAPTURE="$root/gh-capture" \
+  MARSH_SELECTED_HOME="$root/gh-home" \
+  SBX_CRED_GITHUB_MODE=apikey \
+  sh kits/marsh-claude/marsh-entrypoint.sh --version
+test "$(cat "$root/gh-capture/gh-token")" = proxy-managed
 
 # Only documented proxy sentinels may be materialized.
 if grep -R -E '(sk-ant-|sk-proj-|Bearer [A-Za-z0-9_-]{20,})' \

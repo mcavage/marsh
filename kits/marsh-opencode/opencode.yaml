@@ -33,6 +33,9 @@ capabilities:
           - openrouter.ai:443
           - models.dev:443
           - opencode.ai:443
+          - api.github.com:443
+          - github.com:443
+          - raw.githubusercontent.com:443
 
   - type: com.docker.sandbox/credential@1
     optional: true
@@ -100,6 +103,19 @@ capabilities:
         name: OPENROUTER_API_KEY
         inject:
           - {domain: openrouter.ai, header: Authorization, format: "Bearer %s"}
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: GitHub API and CLI access (gh)
+    config:
+      service: github
+      phase: runtime
+      apiKey:
+        name: GH_TOKEN
+        inject:
+          - {domain: api.github.com, header: Authorization, format: "Bearer %s"}
+          - {domain: github.com, header: Authorization, format: "Bearer %s"}
+          - {domain: raw.githubusercontent.com, header: Authorization, format: "Bearer %s"}
 
   # ACP mode: the entrypoint's `--acp` runs OpenCode's built-in `opencode acp`
   # behind the MCP Gateway / task-mcp proxy (`marsh run --acp opencode`).

@@ -8,6 +8,9 @@ case "$selected" in
   *) echo "codex kit: MARSH_SELECTED_HOME must be absolute" >&2; exit 125 ;;
 esac
 export HOME=$selected
+case "${SBX_CRED_GITHUB_MODE:-none}" in
+  apikey) [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || export GH_TOKEN=proxy-managed ;;
+esac
 # ACP mode (`--acp`): the Kit's acp@1 adapter, `marsh run --acp codex`.
 if [ "${1:-}" = --acp ]; then
   shift

@@ -24,7 +24,11 @@ CODEX_SQLITE_HOME=$(mktemp -d /tmp/marsh-codex-sqlite.XXXXXX)
 export CODEX_SQLITE_HOME
 
 mode=${SBX_CRED_OPENAI_MODE:-none}
-printf 'marsh-auth-mode=%s\n' "$mode" >&2
+acp_auth_mode=$mode
+if [ "$acp_auth_mode" = none ] && { [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${OPENAI_BASE_URL:-}" ]; }; then
+  acp_auth_mode=env
+fi
+printf 'marsh-auth-mode=%s\n' "$acp_auth_mode" >&2
 config="$CODEX_HOME/config.toml"
 if [ ! -e "$config" ] && [ ! -L "$config" ]; then
   project=$(node -p 'JSON.stringify(process.cwd())')
@@ -56,6 +60,9 @@ if grep -Eq '^[[:space:]]*sqlite_home[[:space:]]*=' "$config"; then
 fi
 case "$mode" in
   apikey) export OPENAI_API_KEY=proxy-managed ;;
+esac
+case "${SBX_CRED_GITHUB_MODE:-none}" in
+  apikey) [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || export GH_TOKEN=proxy-managed ;;
 esac
 case "$mode" in
   apikey|oauth)

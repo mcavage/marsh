@@ -75,6 +75,7 @@ provider:
 | `sbx secret set openai` | `codex`, `opencode`, and `pi` |
 | `sbx secret set google`, `mistral`, `xai` | `opencode` and `pi` |
 | `sbx secret set openrouter` | `opencode` |
+| `sbx secret set github` | `gh` CLI in `claude`, `codex`, `opencode`, `pi`, and `hermes` |
 
 `sbx secret import` takes keys from your environment variables instead. The
 Claude and Codex Kits also accept an OAuth login that `sbx` holds. The `sbx`
