@@ -21,6 +21,9 @@ fi
 if [ "${SBX_CRED_ANTHROPIC_MODE:-none}" != none ]; then
   export ANTHROPIC_API_KEY=proxy-managed; provider=anthropic
 fi
+case "${SBX_CRED_GITHUB_MODE:-none}" in
+  apikey) [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || export GH_TOKEN=proxy-managed ;;
+esac
 # First run: start from the defaults, using the provider of a key SBX manages.
 # Afterwards the config is yours.
 config="$HOME/.hermes/config.yaml"

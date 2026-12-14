@@ -51,6 +51,7 @@ capabilities:
           - releases.openai.com:443
           - api.github.com:443
           - github.com:443
+          - raw.githubusercontent.com:443
           - release-assets.githubusercontent.com:443
           - codeload.github.com:443
           - archive.ubuntu.com:80
@@ -82,6 +83,19 @@ capabilities:
         sentinels:
           accessToken: oai-oat01-proxy-managed
           refreshToken: oai-ort01-proxy-managed
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: GitHub API and CLI access (gh)
+    config:
+      service: github
+      phase: runtime
+      apiKey:
+        name: GH_TOKEN
+        inject:
+          - {domain: api.github.com, header: Authorization, format: "Bearer %s"}
+          - {domain: github.com, header: Authorization, format: "Bearer %s"}
+          - {domain: raw.githubusercontent.com, header: Authorization, format: "Bearer %s"}
 
   - type: com.docker.sandbox/lifecycle@1
     config:

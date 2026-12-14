@@ -28,6 +28,9 @@ esac
 case "${SBX_CRED_XAI_MODE:-none}" in
   apikey) export XAI_API_KEY=proxy-managed ;;
 esac
+case "${SBX_CRED_GITHUB_MODE:-none}" in
+  apikey) [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || export GH_TOKEN=proxy-managed ;;
+esac
 
 # ACP mode (`--acp`, the Kit's acp@1 adapter: `marsh run --acp pi`). The
 # community pi-acp adapter speaks ACP v1 on stdio and starts Pi in RPC mode

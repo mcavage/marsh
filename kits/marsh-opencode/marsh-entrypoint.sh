@@ -40,6 +40,9 @@ esac
 case "${SBX_CRED_OPENROUTER_MODE:-none}" in
   apikey) export OPENROUTER_API_KEY=proxy-managed ;;
 esac
+case "${SBX_CRED_GITHUB_MODE:-none}" in
+  apikey) [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || export GH_TOKEN=proxy-managed ;;
+esac
 
 task_mcp=0
 if /run/marsh/bin/marsh task-mcp --help >/dev/null 2>&1; then

@@ -57,6 +57,9 @@ fi
 case "$mode" in
   apikey) export OPENAI_API_KEY=proxy-managed ;;
 esac
+case "${SBX_CRED_GITHUB_MODE:-none}" in
+  apikey) [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || export GH_TOKEN=proxy-managed ;;
+esac
 case "$mode" in
   apikey|oauth)
     if [ ! -e "$CODEX_HOME/auth.json" ] && [ ! -L "$CODEX_HOME/auth.json" ]; then

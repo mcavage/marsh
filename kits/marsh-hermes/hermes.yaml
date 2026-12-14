@@ -15,6 +15,9 @@ capabilities:
         allow:
           - api.anthropic.com:443
           - generativelanguage.googleapis.com:443
+          - api.github.com:443
+          - github.com:443
+          - raw.githubusercontent.com:443
   - type: com.docker.sandbox/credential@1
     optional: true
     description: Anthropic API key
@@ -37,6 +40,18 @@ capabilities:
         proxyManaged: true
         inject:
           - {domain: generativelanguage.googleapis.com, header: x-goog-api-key, format: "%s"}
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: GitHub API and CLI access (gh)
+    config:
+      service: github
+      phase: runtime
+      apiKey:
+        name: GH_TOKEN
+        inject:
+          - {domain: api.github.com, header: Authorization, format: "Bearer %s"}
+          - {domain: github.com, header: Authorization, format: "Bearer %s"}
+          - {domain: raw.githubusercontent.com, header: Authorization, format: "Bearer %s"}
   - type: com.docker.sandbox/agent-skills@1
     config:
       path: /opt/hermes/kit-skills
