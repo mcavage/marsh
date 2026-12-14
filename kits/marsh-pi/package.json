@@ -6,7 +6,7 @@
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "pi-acp": "0.0.36",
-    "typebox": "1.4.7",
-    "undici": "8.14.0"
+    "typebox": "1.4.9",
+    "undici": "8.14.1"
   }
 }
