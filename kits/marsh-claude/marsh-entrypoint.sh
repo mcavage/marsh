@@ -143,7 +143,16 @@ fi
 # Claude Code through claude-cli.sh, which disables Claude's Bash sandbox.
 if [ "${1:-}" = --acp ]; then
   shift
-  printf 'marsh-auth-mode=%s\n' "$anthropic_mode" >&2
+  acp_auth_mode=$anthropic_mode
+  if [ "$acp_auth_mode" = none ] && {
+    [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] ||
+    [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -n "${ANTHROPIC_BASE_URL:-}" ] ||
+    [ -n "${CLAUDE_CODE_USE_BEDROCK:-}" ] || [ -n "${CLAUDE_CODE_USE_VERTEX:-}" ] ||
+    [ -n "${CLAUDE_CODE_USE_FOUNDRY:-}" ];
+  }; then
+    acp_auth_mode=env
+  fi
+  printf 'marsh-auth-mode=%s\n' "$acp_auth_mode" >&2
   case "$anthropic_mode" in
     apikey) export ANTHROPIC_API_KEY=proxy-managed ;;
   esac

@@ -125,7 +125,29 @@ export OPENCODE_CONFIG_CONTENT
 
 if [ "$acp_mode" = 1 ]; then
   shift
-  printf 'marsh-auth-mode=%s\n' "${SBX_CRED_ANTHROPIC_MODE:-none}" >&2
+  acp_auth_mode=none
+  for cred_mode in \
+    "${SBX_CRED_ANTHROPIC_MODE:-none}" \
+    "${SBX_CRED_OPENAI_MODE:-none}" \
+    "${SBX_CRED_GOOGLE_MODE:-none}" \
+    "${SBX_CRED_MISTRAL_MODE:-none}" \
+    "${SBX_CRED_XAI_MODE:-none}" \
+    "${SBX_CRED_OPENROUTER_MODE:-none}"; do
+    if [ "$cred_mode" != none ]; then
+      acp_auth_mode=$cred_mode
+      break
+    fi
+  done
+  if [ "$acp_auth_mode" = none ] && {
+    [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] ||
+    [ -n "${ANTHROPIC_BASE_URL:-}" ] || [ -n "${OPENAI_API_KEY:-}" ] ||
+    [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "${GEMINI_API_KEY:-}" ] ||
+    [ -n "${MISTRAL_API_KEY:-}" ] || [ -n "${XAI_API_KEY:-}" ] ||
+    [ -n "${OPENROUTER_API_KEY:-}" ];
+  }; then
+    acp_auth_mode=env
+  fi
+  printf 'marsh-auth-mode=%s\n' "$acp_auth_mode" >&2
   if [ "$task_mcp" = 1 ]; then
     export MARSH_TASK_MCP=reserve
   else
