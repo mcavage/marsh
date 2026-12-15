@@ -7,15 +7,15 @@
 # publishes, so the provide cannot claim a version the image does not ship.
 # codex-code-mode-host rides along: codex spawns it as a sibling executable
 # for Code Mode and fails that feature closed when it is missing.
-FROM dhi.io/node:26-debian13@sha256:6f16981930549a2566f40704a89f93fa9aba484d9dcc97d60923296abc311745 AS base
+FROM dhi.io/node:26-debian13@sha256:037c2a60e1adfce3250dfe50fee0f042158770c25a9932f9ccaa0d1a592e5cfa AS base
 
-FROM dhi.io/debian-base:trixie-dev@sha256:7f93e95654f1ada1c63949fccc4dc90ebc69cbf0b77ee9ea76ea5055962f0cbe AS packages
+FROM dhi.io/debian-base:trixie-dev@sha256:d372d0778e3edf15cf6db8d8ff1c3e81e5a527361e961dabeb74fd56245e87ba AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
 COPY --from=base /etc/passwd /etc/group /base/etc/
 COPY image-base /tmp/marsh-image-base
 RUN sh /tmp/marsh-image-base/assemble-packages.sh /base /rootfs @kit-vm @userland @devtools ripgrep poppler-utils
 
-FROM dhi.io/debian-base:trixie-dev@sha256:7f93e95654f1ada1c63949fccc4dc90ebc69cbf0b77ee9ea76ea5055962f0cbe AS build
+FROM dhi.io/debian-base:trixie-dev@sha256:d372d0778e3edf15cf6db8d8ff1c3e81e5a527361e961dabeb74fd56245e87ba AS build
 ARG CODEX_VERSION
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
@@ -46,7 +46,7 @@ RUN case "$TARGETARCH" in \
 # ACP mode (`--acp`, the Kit's acp@1 adapter): the official
 # codex-acp adapter, pinned by package-lock.json, with the Codex build it
 # depends on kept inside its own node_modules (never on PATH).
-FROM dhi.io/node:26-debian13-dev@sha256:7d1fa8206d1fe63582893122c2a52fee09f04b157c05b9915e148c41efdc435f AS npm
+FROM dhi.io/node:26-debian13-dev@sha256:fbecb1b29c11578623376bad3bb32a1c7c7b7e92217938627bf58baa3400deaf AS npm
 WORKDIR /opt/marsh/codex-acp
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
@@ -57,7 +57,7 @@ COPY --chmod=0755 acp-entrypoint.sh /opt/marsh/codex-acp/marsh-acp.sh
 
 # Docker Compose plugin, pinned with a SHA-256 (image-base/docker-compose.sh).
 # The image already has the docker CLI (docker-ce-cli from kit-vm.packages).
-FROM dhi.io/debian-base:trixie-dev@sha256:7f93e95654f1ada1c63949fccc4dc90ebc69cbf0b77ee9ea76ea5055962f0cbe AS compose
+FROM dhi.io/debian-base:trixie-dev@sha256:d372d0778e3edf15cf6db8d8ff1c3e81e5a527361e961dabeb74fd56245e87ba AS compose
 ARG TARGETARCH
 COPY image-base/docker-compose.sh /tmp/docker-compose.sh
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
