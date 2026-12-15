@@ -10,12 +10,7 @@ use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    os::unix::{
-        fs::{DirBuilderExt, MetadataExt},
-        io::OwnedFd,
-        net::UnixStream,
-        process::CommandExt,
-    },
+    os::unix::{fs::MetadataExt, io::OwnedFd, net::UnixStream, process::CommandExt},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     thread,
@@ -235,12 +230,7 @@ fn launch_lock(paths: &EndpointPaths, deadline: Instant) -> Result<File, DaemonE
         .runtime_directory
         .parent()
         .ok_or_else(|| DaemonError::UnsafeHome(paths.runtime_directory.clone()))?;
-    match fs::DirBuilder::new().mode(0o700).create(base) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
-    }
-    super::verify_owned_directory(base)?;
+    super::ensure_runtime_base(base)?;
     if fs::symlink_metadata(base)?.mode() & 0o077 != 0 {
         return Err(DaemonError::UnsafeHome(base.into()));
     }

@@ -41,16 +41,21 @@ impl ReceiptJournal {
         let directory = home.join(STATE_DIRECTORY);
         ensure_private_directory(&directory)?;
         let owner_lock_path = directory.join(OWNER_LOCK_FILE);
-        let owner_lock = open_private_file(&owner_lock_path)?;
+        let mut owner_lock = open_private_file(&owner_lock_path)?;
         rustix::fs::flock(
             &owner_lock,
             rustix::fs::FlockOperation::NonBlockingLockExclusive,
         )
         .map_err(|error| {
+            let holder = read_owner_pid(&owner_lock_path)
+                .map_or_else(String::new, |pid| format!(" (pid {pid})"));
             DaemonError::InvalidState(format!(
-                "receipt journal is already owned by another daemon or cannot be locked: {error}"
+                "receipt journal is already owned by another daemon{holder} or cannot be locked: {error}"
             ))
         })?;
+        owner_lock.set_len(0)?;
+        owner_lock.seek(SeekFrom::Start(0))?;
+        writeln!(&mut owner_lock, "{}", std::process::id())?;
         let path = directory.join(JOURNAL_FILE);
         let mut file = open_private_file(&path)?;
         let receipts = replay(&mut file)?;
@@ -463,6 +468,12 @@ fn truncate_tail(file: &mut File, length: usize) -> Result<(), DaemonError> {
 
 fn corrupt_journal(message: &str) -> DaemonError {
     DaemonError::InvalidState(format!("receipt journal is corrupt: {message}"))
+}
+
+fn read_owner_pid(path: &Path) -> Option<u32> {
+    let text = fs::read_to_string(path).ok()?;
+    let pid = text.trim().parse::<u32>().ok()?;
+    (pid > 0).then_some(pid)
 }
 
 fn ensure_private_directory(path: &Path) -> Result<(), DaemonError> {
