@@ -64,7 +64,7 @@ RUN apt-get update \
  && sh /tmp/marsh-image-base/align-packages.sh \
  && apt-get install -y --no-install-recommends \
       docker-ce=5:29.10.2-0 docker-ce-cli=5:29.10.2-0 containerd.io=2.4.3-4 \
-      docker-buildx-plugin=0.39.1-7 \
+      docker-buildx-plugin=0.39.1-8 \
       nodejs-24=24.24.0-1 npm=11.21.3-5 \
       python-3.14=3.14.11-0 python-3.14-minimal=3.14.11-0 \
       libpython-3.14=3.14.11-0 libpython-3.14-minimal=3.14.11-0 \

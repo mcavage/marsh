@@ -7,7 +7,7 @@
 # publishes, so the provide cannot claim a version the image does not ship.
 # codex-code-mode-host rides along: codex spawns it as a sibling executable
 # for Code Mode and fails that feature closed when it is missing.
-FROM dhi.io/node:26-debian13@sha256:037c2a60e1adfce3250dfe50fee0f042158770c25a9932f9ccaa0d1a592e5cfa AS base
+FROM dhi.io/node:26-debian13@sha256:709a0d20b4c87158698eda9cc48d0cd56c3ef5ab96dab8bdb81d8813aaf2f467 AS base
 
 FROM dhi.io/debian-base:trixie-dev@sha256:d372d0778e3edf15cf6db8d8ff1c3e81e5a527361e961dabeb74fd56245e87ba AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
