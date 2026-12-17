@@ -26,6 +26,7 @@ RUN test "$PI_VERSION" = "$(node -p 'require("./package.json").dependencies["@ea
  && node_modules/.bin/pi --version
 COPY --chmod=0644 mcp-gateway.mjs ./mcp-gateway.mjs
 COPY --chmod=0644 marsh-task.mjs ./marsh-task.mjs
+COPY --chmod=0644 docker-inference.mjs ./docker-inference.mjs
 
 # Docker Compose plugin, pinned with a SHA-256 (image-base/docker-compose.sh).
 # The image already has the docker CLI (docker-ce-cli from kit-vm.packages).

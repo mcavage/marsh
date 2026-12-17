@@ -6,8 +6,12 @@
 //! `codex exec P --json`, `pi -p P --mode json`), and `config.parser` names
 //! how marsh reads that output. The task tool asks for it; the daemon reads
 //! the job's stdout with the parser and records [`Usage`] on the job, and the
-//! task tool returns the agent's final message from the same output. An agent
-//! that reports nothing gets no usage: it is never estimated.
+//! task tool returns the agent's final message from the same output. Token
+//! counts are never estimated; `cost_usd` is the agent's reported figure,
+//! except for known Docker Inference models (`inference.docker.com`), where
+//! marsh uses Docker Inference's published per-token rate card when an agent
+//! reports no cost (`codex-jsonl`) or marks `costBasis: "unknown"`
+//! (`claude-json`).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -197,6 +201,82 @@ fn round_cost(cost: f64) -> f64 {
     let cost = cost.clamp(f64::MIN, f64::MAX);
     let rounded = (cost * 1_000_000.0).round() / 1_000_000.0;
     if rounded.is_finite() { rounded } else { cost }
+}
+
+/// Per-million-token USD rates for one Docker Inference model.
+struct TokenRates {
+    input: f64,
+    cached: f64,
+    output: f64,
+    cache_write: f64,
+}
+
+/// Published Docker Inference launch rate card (`inference.docker.com`).
+const DOCKER_INFERENCE_RATES: [(&str, TokenRates); 4] = [
+    (
+        "deepseek-ai/deepseek-v4.1-flash-1017",
+        TokenRates {
+            input: 0.30,
+            cached: 0.007,
+            output: 1.20,
+            cache_write: 0.30,
+        },
+    ),
+    (
+        "zai-org/glm-5.3-flash",
+        TokenRates {
+            input: 0.15,
+            cached: 0.03,
+            output: 0.50,
+            cache_write: 0.15,
+        },
+    ),
+    (
+        "zai-org/glm-5.3",
+        TokenRates {
+            input: 1.40,
+            cached: 0.14,
+            output: 4.40,
+            cache_write: 1.40,
+        },
+    ),
+    (
+        "moonshotai/kimi-k3.1-pro",
+        TokenRates {
+            input: 2.00,
+            cached: 0.20,
+            output: 10.00,
+            cache_write: 2.00,
+        },
+    ),
+];
+
+/// Compute USD cost for a known Docker Inference model from its token counts.
+/// Accepts bare gateway IDs (`deepseek-ai/...`) and provider-prefixed IDs
+/// (`docker-managed/deepseek-ai/...`, `docker/deepseek-ai/...`). Returns `None`
+/// for models outside the published Docker Inference rate card.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn docker_inference_cost_usd(
+    model: &str,
+    input: u64,
+    output: u64,
+    cached: u64,
+    cache_write: u64,
+) -> Option<f64> {
+    let bare = model
+        .strip_prefix("docker-managed/")
+        .or_else(|| model.strip_prefix("docker/"))
+        .unwrap_or(model);
+    let (_, rates) = DOCKER_INFERENCE_RATES
+        .iter()
+        .find(|(id, _)| id.eq_ignore_ascii_case(bare))?;
+    let total = (input as f64 * rates.input
+        + cached as f64 * rates.cached
+        + output as f64 * rates.output
+        + cache_write as f64 * rates.cache_write)
+        / 1_000_000.0;
+    (total.is_finite() && total >= 0.0).then(|| round_cost(total))
 }
 
 fn finite_cost(value: Option<&serde_json::Value>) -> Option<f64> {
@@ -419,23 +499,47 @@ impl Collector {
             ..Usage::default()
         };
         // `modelUsage` covers every model the run used (its own helper
-        // calls too); `usage` only the main model's turns.
+        // calls too); `usage` only the main model's turns. When Claude Code
+        // runs a non-Anthropic model (e.g. Docker Inference) it marks
+        // `costBasis: "unknown"` and fills `costUSD` / `total_cost_usd` with
+        // an Anthropic fallback price; replace those with Docker Inference's
+        // published rates, or drop to `None` when the model is unpriced.
         if let Some(models) = value["modelUsage"]
             .as_object()
             .filter(|models| !models.is_empty())
         {
             let mut main = None::<(&str, u64)>;
+            let mut has_unknown_basis = false;
+            let mut recomputed_cost = Some(0.0_f64);
             for (model, counts) in models {
-                usage.add_counts(
-                    count(counts, "inputTokens"),
-                    count(counts, "outputTokens"),
-                    count(counts, "cacheReadInputTokens"),
-                    count(counts, "cacheCreationInputTokens"),
-                );
+                let input = count(counts, "inputTokens");
                 let output = count(counts, "outputTokens");
+                let cached = count(counts, "cacheReadInputTokens");
+                let write = count(counts, "cacheCreationInputTokens");
+                usage.add_counts(input, output, cached, write);
                 if main.is_none_or(|(_, most)| output > most) {
                     main = Some((model, output));
                 }
+                if counts["costBasis"].as_str() == Some("unknown") {
+                    has_unknown_basis = true;
+                    match docker_inference_cost_usd(model, input, output, cached, write) {
+                        Some(cost) => {
+                            if let Some(sum) = recomputed_cost.as_mut() {
+                                *sum += cost;
+                            }
+                        }
+                        None => recomputed_cost = None,
+                    }
+                } else if let Some(cost) = finite_cost(counts.get("costUSD")) {
+                    if let Some(sum) = recomputed_cost.as_mut() {
+                        *sum += cost;
+                    }
+                } else {
+                    recomputed_cost = None;
+                }
+            }
+            if has_unknown_basis {
+                usage.cost_usd = recomputed_cost.map(round_cost);
             }
             usage.model = main.and_then(|(model, _)| model_name(model));
         } else {
@@ -887,5 +991,81 @@ mod tests {
         ] {
             assert!(option(bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn claude_unknown_cost_basis_uses_docker_inference_rates_or_drops_fallback_cost() {
+        // Real Claude Code shape on Docker Inference: `costBasis: "unknown"` with an
+        // Anthropic Opus fallback `total_cost_usd` (0.019948) that is 28x too high.
+        let deepseek = serde_json::json!({
+            "type": "result",
+            "result": "7",
+            "total_cost_usd": 0.019_948,
+            "modelUsage": {
+                "deepseek-ai/deepseek-v4.1-flash-1017": {
+                    "inputTokens": 1901,
+                    "outputTokens": 3,
+                    "cacheReadInputTokens": 20736,
+                    "cacheCreationInputTokens": 0,
+                    "costUSD": 0.019_948,
+                    "costBasis": "unknown"
+                }
+            }
+        });
+        let captured = capture(CLAUDE_JSON, deepseek.to_string().as_bytes());
+        assert_eq!(captured.message.as_deref(), Some("7"));
+        let usage = captured.usage.unwrap();
+        assert_eq!(
+            usage.model.as_deref(),
+            Some("deepseek-ai/deepseek-v4.1-flash-1017")
+        );
+        // (1901 * 0.30 + 20736 * 0.007 + 3 * 1.20) / 1_000_000 = 0.000719052 -> 0.000719
+        assert_eq!(usage.cost_usd, Some(0.000_719));
+
+        // An unrecognized custom model with `costBasis: "unknown"` drops the bogus fallback cost.
+        let unknown = serde_json::json!({
+            "type": "result",
+            "result": "ok",
+            "total_cost_usd": 0.5,
+            "modelUsage": {
+                "custom/unlisted-model": {
+                    "inputTokens": 1000,
+                    "outputTokens": 100,
+                    "cacheReadInputTokens": 0,
+                    "cacheCreationInputTokens": 0,
+                    "costUSD": 0.5,
+                    "costBasis": "unknown"
+                }
+            }
+        });
+        let usage = capture(CLAUDE_JSON, unknown.to_string().as_bytes())
+            .usage
+            .unwrap();
+        assert_eq!(usage.cost_usd, None);
+
+        // Published Docker Inference rate card math (bare and provider-prefixed).
+        // Kimi K3.1 Pro: (600 * 2.00 + 1400 * 0.20 + 256 * 10.00) / 1M = 0.00404
+        assert_eq!(
+            docker_inference_cost_usd("docker-managed/moonshotai/kimi-k3.1-pro", 600, 256, 1400, 0),
+            Some(0.004_04)
+        );
+        assert_eq!(
+            docker_inference_cost_usd("zai-org/glm-5.3", 1_000_000, 1_000_000, 1_000_000, 0),
+            Some(5.94)
+        );
+        assert_eq!(
+            docker_inference_cost_usd(
+                "docker/zai-org/glm-5.3-flash",
+                1_000_000,
+                1_000_000,
+                1_000_000,
+                0
+            ),
+            Some(0.68)
+        );
+        assert_eq!(
+            docker_inference_cost_usd("claude-opus-5-5", 100, 100, 0, 0),
+            None
+        );
     }
 }

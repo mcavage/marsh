@@ -121,8 +121,8 @@ words that make the agent report usage and the parser that reads its stdout:
 
 | Agent | Words added after the prompt (and model) | Parser | What marsh reads |
 |---|---|---|---|
-| `claude` | `--output-format json` | `claude-json` | The `result` object: `modelUsage` for each model (else `usage`), `total_cost_usd`. Its `result` is the final message. |
-| `codex` | `--json` | `codex-jsonl` | Each `turn.completed` event's `usage`. The last `agent_message` item is the final message. Codex reports no cost. |
+| `claude` | `--output-format json` | `claude-json` | The `result` object: `modelUsage` for each model (else `usage`), `total_cost_usd` (for `costBasis: "unknown"` entries on Docker Inference models, marsh prices from Docker Inference's published rate card, or drops the fallback cost for unlisted models). Its `result` is the final message. |
+| `codex` | `--json` | `codex-jsonl` | Each `turn.completed` event's `usage`. The last `agent_message` item is the final message. Codex reports no cost (for known Docker Inference models, marsh prices from Docker Inference's published rate card). |
 | `pi` | `--mode json` | `pi-jsonl` | Each assistant `message_end`: its `usage` and `usage.cost.total`, and its `model`. The last assistant text is the final message. |
 | `opencode` | `--format json` | `opencode-jsonl` | Each `step_finish`: its `tokens` and `cost`. The last `text` part is the final message. |
 
@@ -130,7 +130,7 @@ The task tool adds the words and starts the child with `marsh run --usage
 PARSER` (`marsh split --usage PARSER` for `"copy"`). The daemon reads the
 child's stdout with the parser as it streams and records the result on the
 job before the job ends. The tool still returns the agent's final message,
-taken from that output. Usage is never estimated. If an agent reports none,
+taken from that output. Token counts are never estimated. If an agent reports none,
 for example because it was killed first or its Kit declares no usage option,
 the job has no `usage`.
 
@@ -165,8 +165,10 @@ and no model because the task named none.
 `input_tokens`. Codex counts cache reads and writes inside its input total,
 so marsh subtracts them. `model` is the model the agent reported. For Codex, which
 reports none, it is the model the task asked for, and absent if the task
-named none. `cost_usd` is the agent's own figure, present only when the agent
-reports one. In `tree_usage`, `jobs` counts the jobs that reported usage,
+named none. `cost_usd` is the agent's reported figure when available, or
+computed from Docker Inference's published per-token rate card for known Docker
+Inference models when the agent reports no cost (`codex`) or an unknown cost
+basis (`claude`). In `tree_usage`, `jobs` counts the jobs that reported usage,
 `cost_usd` sums the reported costs, and `uncosted_jobs` counts jobs that
 reported tokens without a cost. A job whose usage could not all be read (the
 daemon reads lines of at most 1 MiB; a longer result line is skipped) has

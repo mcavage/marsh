@@ -1046,10 +1046,11 @@ fn try_run(mut arguments: Vec<OsString>) -> Result<i32, RunError> {
 /// `marsh run` from the host or the shell VM: a session-root job through
 /// `Execute` (`docs/design/processes.md` s3), narrowed by `--spawn`/`MARSH_SPAWN`.
 fn run_command(arguments: &[OsString]) -> i32 {
-    let (spawn, label, usage, name, rest, acp) = match marsh::job::parse_run(arguments) {
+    let (spawn, label, model, usage, name, rest, acp) = match marsh::job::parse_run(arguments) {
         Ok(Some(run)) => (
             run.spawn,
             run.label,
+            run.model,
             run.usage,
             run.name,
             run.arguments,
@@ -1088,7 +1089,7 @@ fn run_command(arguments: &[OsString]) -> i32 {
         environment.retain(|name, _| marsh_daemon::split::forwardable(name));
     }
     let spec = marsh_daemon::ExecuteSpec {
-        model: None,
+        model,
         usage,
         label,
         kit: None,

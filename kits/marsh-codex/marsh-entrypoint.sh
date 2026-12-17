@@ -214,14 +214,170 @@ elif [ "$#" -eq 1 ] && [ ! -t 0 ]; then
     *) codex_pipe_prompt=$1; codex_pipe_prompt_set=1; set -- ;;
   esac
 fi
+# Docker Inference (`inference.docker.com` via `sbx login`):
+# A job routes ephemerally via `-c` overrides (never mutating ~/.codex/config.toml)
+# when `-m`/`--model` names `docker`, `docker-managed`, `docker/<id>`,
+# `docker-managed/<id>`, or a known Docker Inference model ID, or when no
+# OpenAI credential or custom provider is bound/saved and
+# `inference.docker.com/v1/models` answers 200. Never overrides `--oss`,
+# `--local-provider`, `-p`/`--profile`, or `OPENAI_BASE_URL`.
+codex_inference_default="deepseek-ai/deepseek-v4.1-flash-1017"
+codex_inference_model=
+codex_inference=0
+codex_inference_catalog=
+codex_is_mgmt=0
+codex_custom_provider=0
+case "${1:-}" in
+  login|logout|mcp|plugin|app-server|remote-control|app|completion|update|doctor|sandbox|debug|apply|a|archive|delete|migrate-rollouts|unarchive|cloud|exec-server|features|help|--version|-V)
+    codex_is_mgmt=1 ;;
+esac
+
+# Check first whether the caller explicitly chose a local/custom provider flag.
+for _probe_arg do
+  case "$_probe_arg" in
+    --) break ;;
+    --oss|--local-provider|--local-provider=*|-p|--profile|--profile=*)
+      codex_custom_provider=1; break ;;
+  esac
+done
+
+match_docker_model() {
+  case "$1" in
+    docker|docker-managed)
+      printf '%s' "$codex_inference_default" ;;
+    docker/?*)
+      printf '%s' "${1#docker/}" ;;
+    docker-managed/?*)
+      printf '%s' "${1#docker-managed/}" ;;
+    deepseek-ai/deepseek-v4.1-flash-1017|moonshotai/kimi-k3.1-pro|zai-org/glm-5.3|zai-org/glm-5.3-flash)
+      printf '%s' "$1" ;;
+  esac
+}
+
+if [ "${DOCKER_INFERENCE_TOKEN:-}" = proxy-managed ] &&
+   [ -z "${OPENAI_BASE_URL:-}" ] &&
+   [ "$codex_is_mgmt" = 0 ] &&
+   [ "$codex_custom_provider" = 0 ]; then
+  _argc=$#
+  _next_model=0
+  _skip_next=0
+  _stop_opts=0
+  for _arg do
+    if [ "$_stop_opts" = 1 ]; then
+      set -- "$@" "$_arg"
+      continue
+    fi
+    if [ "$_skip_next" = 1 ]; then
+      _skip_next=0
+      set -- "$@" "$_arg"
+      continue
+    fi
+    if [ "$_next_model" = 1 ]; then
+      _next_model=0
+      _matched=$(match_docker_model "$_arg")
+      if [ -n "$_matched" ]; then
+        _arg=$_matched
+        codex_inference_model=$_matched
+      fi
+      set -- "$@" "$_arg"
+      continue
+    fi
+    case "$_arg" in
+      --)
+        _stop_opts=1
+        set -- "$@" "$_arg" ;;
+      -c|--config)
+        _skip_next=1
+        set -- "$@" "$_arg" ;;
+      -m|--model)
+        _next_model=1
+        set -- "$@" "$_arg" ;;
+      -m=*|--model=*)
+        _prefix=${_arg%%=*}
+        _val=${_arg#*=}
+        _matched=$(match_docker_model "$_val")
+        if [ -n "$_matched" ]; then
+          _val=$_matched
+          codex_inference_model=$_matched
+        fi
+        set -- "$@" "$_prefix=$_val" ;;
+      -m?*)
+        _val=${_arg#-m}
+        _matched=$(match_docker_model "$_val")
+        if [ -n "$_matched" ]; then
+          codex_inference_model=$_matched
+          set -- "$@" "-m$_matched"
+        else
+          set -- "$@" "$_arg"
+        fi ;;
+      *)
+        set -- "$@" "$_arg" ;;
+    esac
+  done
+  shift "$_argc"
+
+  if [ -n "$codex_inference_model" ]; then
+    codex_inference_dir=$(mktemp -d /tmp/marsh-codex-inference.XXXXXX)
+    codex_inference_catalog="$codex_inference_dir/models.json"
+    if node /opt/marsh/codex/docker-inference-catalog.mjs /usr/local/bin/codex \
+        "$codex_inference_catalog" "$codex_inference_model" 0; then
+      codex_inference=1
+    else
+      rm -rf "$codex_inference_dir"
+      echo "codex kit: failed to prepare Docker Inference catalog for $codex_inference_model" >&2
+      exit 125
+    fi
+  elif [ "$mode" = none ] &&
+       [ -z "${OPENAI_API_KEY:-}" ] &&
+       [ -n "${HTTPS_PROXY:-}" ]; then
+    # Allow fallback when no real user auth.json exists (ignore marsh's own
+    # proxy-managed placeholder left from an earlier binding) and no custom
+    # model_provider is configured in config.toml.
+    codex_has_own_auth=0
+    if [ -f "$CODEX_HOME/auth.json" ] &&
+       ! grep -Eq '^[[:space:]]*\{[[:space:]]*"OPENAI_API_KEY"[[:space:]]*:[[:space:]]*"proxy-managed"[[:space:]]*\}[[:space:]]*$' "$CODEX_HOME/auth.json"; then
+      codex_has_own_auth=1
+    fi
+    if [ -f "$codex_config" ] &&
+       grep -Eq '^[[:space:]]*model_provider[[:space:]]*=' "$codex_config" &&
+       ! grep -Eq '^[[:space:]]*model_provider[[:space:]]*=[[:space:]]*"sandboxd"' "$codex_config"; then
+      codex_has_own_auth=1
+    fi
+    if [ "$codex_has_own_auth" = 0 ]; then
+      codex_inference_dir=$(mktemp -d /tmp/marsh-codex-inference.XXXXXX)
+      codex_inference_catalog="$codex_inference_dir/models.json"
+      if node /opt/marsh/codex/docker-inference-catalog.mjs /usr/local/bin/codex \
+          "$codex_inference_catalog" "" 1; then
+        codex_inference=1
+      else
+        rm -rf "$codex_inference_dir"
+        codex_inference_catalog=
+      fi
+    fi
+  fi
+fi
+
 # In an marsh job, /run/marsh/context.md tells the agent how to start child
 # jobs (docs/agents.md). It is passed as this run's developer instructions
 # (a `-c` override, TOML string); config.toml and AGENTS.md are untouched.
 # Management subcommands take no instructions.
 set -- --dangerously-bypass-approvals-and-sandbox "$@"
-case "${2:-}" in
-  login|logout|mcp|plugin|app-server|remote-control|app|completion|update|doctor|sandbox|debug|apply|a|archive|delete|migrate-rollouts|unarchive|cloud|exec-server|features|help|--version|-V) ;;
-  *)
+if [ "$codex_inference" = 1 ]; then
+  if [ -z "$codex_inference_model" ]; then
+    set -- -c "model=\"$codex_inference_default\"" "$@"
+  fi
+  set -- \
+    -c 'model_provider="docker-managed"' \
+    -c "model_catalog_json=\"$codex_inference_catalog\"" \
+    -c 'web_search="disabled"' \
+    -c 'model_providers.docker-managed.name="Docker Inference"' \
+    -c 'model_providers.docker-managed.base_url="https://inference.docker.com/v1"' \
+    -c 'model_providers.docker-managed.env_key="DOCKER_INFERENCE_TOKEN"' \
+    -c 'model_providers.docker-managed.wire_api="responses"' \
+    -c 'model_providers.docker-managed.requires_openai_auth=false' \
+    -c 'model_providers.docker-managed.supports_websockets=false' "$@"
+fi
+if [ "$codex_is_mgmt" = 0 ]; then
     if [ -r /run/marsh/context.md ]; then
       codex_context=$(node -e 'process.stdout.write(JSON.stringify(require("fs").readFileSync(process.argv[1], "utf8")))' /run/marsh/context.md)
       set -- -c "developer_instructions=$codex_context" "$@"
@@ -242,8 +398,7 @@ case "${2:-}" in
           -c 'mcp_servers.marsh.tools.task_apply.approval_mode="approve"' "$@"
       fi
     fi
-    ;;
-esac
+fi
 if [ "${codex_pipe_prompt_set:-}" = 1 ]; then
   { printf '%s\n\n' "$codex_pipe_prompt"; cat; } | /usr/local/bin/codex "$@" exec -
   exit $?

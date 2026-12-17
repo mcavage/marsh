@@ -33,6 +33,7 @@ capabilities:
           - openrouter.ai:443
           - models.dev:443
           - opencode.ai:443
+          - inference.docker.com:443
           - api.github.com:443
           - github.com:443
           - raw.githubusercontent.com:443
@@ -103,6 +104,18 @@ capabilities:
         name: OPENROUTER_API_KEY
         inject:
           - {domain: openrouter.ai, header: Authorization, format: "Bearer %s"}
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Docker Inference (open-weight models via your sbx login)
+    config:
+      service: sbx-login
+      phase: runtime
+      apiKey:
+        name: DOCKER_INFERENCE_TOKEN
+        proxyManaged: true
+        inject:
+          - {domain: inference.docker.com, header: Authorization, format: "Bearer %s"}
 
   - type: com.docker.sandbox/credential@1
     optional: true

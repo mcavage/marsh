@@ -71,6 +71,7 @@ provider:
 
 | Host command | Used by |
 |---|---|
+| `sbx login` | Docker Inference (`inference.docker.com`) in `claude`, `codex`, `opencode`, `pi`, and `hermes` |
 | `sbx secret set anthropic` | `claude`, `opencode`, and `pi` |
 | `sbx secret set openai` | `codex`, `opencode`, and `pi` |
 | `sbx secret set google`, `mistral`, `xai` | `opencode` and `pi` |
@@ -88,7 +89,44 @@ If nothing is bound, an agent can still sign in from inside its container
 (`~/.marsh/home` on the Mac) as ordinary files, and every job in the scope can
 read it. Prefer `sbx secret`.
 
-The Pi and Pix Kits declare an API key credential for each of `anthropic`, `openai`, `google`, `mistral` and `xai`, and allow only those providers' API hosts; a provider you hold no key for is simply not used. `shell` has no credentials.
+The Pi Kit declares API key credentials for `anthropic`, `openai`, `google`,
+`mistral`, and `xai`, plus `sbx-login` for Docker Inference
+(`inference.docker.com`), and allows only those providers' API hosts; a
+provider you hold no key for is simply not used. `shell` has no credentials.
+
+#### Docker Inference
+
+With `sbx login` and Docker Inference enabled on your Docker account, the
+packaged agent Kits can reach Docker-hosted open-weight models
+(`deepseek-ai/deepseek-v4.1-flash-1017`, `moonshotai/kimi-k3.1-pro`,
+`zai-org/glm-5.3`, and `zai-org/glm-5.3-flash`) through `inference.docker.com`
+with no extra `sbx secret set`:
+
+- **Bring-your-own-key coexistence:** existing Anthropic, OpenAI, Google,
+  Mistral, xAI, and OpenRouter keys stay the default whenever configured.
+  On `claude`, `codex`, `opencode`, and `pi`, Docker Inference configuration
+  stays ephemeral to that job's container, so BYOK and Docker Inference jobs
+  can run side by side in the same `~/.marsh/home`. (`hermes` adds a named
+  `providers.docker-managed` entry to `~/.hermes/config.yaml`, preserving any
+  existing providers.)
+- **Selecting a model:** pass the model ID on the command line (or through
+  `task(model)`):
+
+```sh
+claude --model deepseek-ai/deepseek-v4.1-flash-1017 -p 'Write unit tests'
+codex exec -m moonshotai/kimi-k3.1-pro 'Review the diff'
+opencode run --model docker-managed/zai-org/glm-5.3 'Refactor the parser'
+pi -p --model docker-managed/deepseek-ai/deepseek-v4.1-flash-1017 'Summarize README'
+```
+
+  `claude --model docker` and `codex -m docker` pick the default Docker
+  Inference model (`deepseek-ai/deepseek-v4.1-flash-1017`); `docker/<id>` and
+  `docker-managed/<id>` also work on `claude` and `codex`.
+- **Fallback with no provider key:** if no BYOK key, custom provider, or saved
+  login is present, `claude`, `codex`, `opencode`, and `hermes` check
+  `inference.docker.com/v1/models` and fall back to Docker Inference when it is
+  available for your `sbx login`. (On `pi`, select a `docker-managed/<id>`
+  model with `--model` or `/model`.)
 
 ### Updates
 

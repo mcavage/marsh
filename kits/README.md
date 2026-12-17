@@ -118,7 +118,9 @@ The job then runs with that sentinel in `CLAUDE_CODE_OAUTH_TOKEN`. A busy
 answer (429 or 5xx) is asked once more. If there is still no clear answer, the
 job starts signed out and prints one line on stderr saying so. Nothing is
 written to the selected home, and an `apiKeyHelper` that an earlier API key
-binding wrote there (`echo proxy-managed`) is removed. A helper of any other
+binding wrote there (`echo proxy-managed`) is removed (except during a Docker
+Inference run, which leaves `settings.json` untouched for concurrent Anthropic
+BYOK jobs). A helper of any other
 value is left alone. The request adds about 0.3 seconds to a launch in that case
 only, and at most 3 seconds if the proxy does not answer.
 

@@ -23,29 +23,117 @@ case "${SBX_CRED_GITHUB_MODE:-none}" in
   apikey) [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || export GH_TOKEN=proxy-managed ;;
 esac
 
-# Docker Sandboxes reports SBX_CRED_ANTHROPIC_MODE as apikey or none, never
-# oauth: a Mac whose only Anthropic credential is a claude.ai login shows as
-# none. The sentinel credentials file the engine writes for that login goes to
-# the Kit VM's image-declared home, which a job does not mount. So ask the
-# proxy: it answers the profile endpoint for the access-token sentinel
-# (claude.yaml, oauth.sentinels.accessToken) only when it holds that login.
-# Without the stock proxy there is nothing to ask.
-#
-# The job's own credential always wins over a login sbx holds, so the proxy
-# is not asked and no token is set when the job has any of: a key, token,
-# profile or provider in its environment; a saved login or Console key in
-# Claude's config directory; an active Anthropic profile; or a helper or such
-# a variable in its user, project or command-line settings. A custom endpoint
-# (ANTHROPIC_BASE_URL) counts too: the placeholder works only through the
-# proxy, toward api.anthropic.com. kits/README.md lists what is not checked.
-claude_oauth_sentinel=sk-ant-oat01-proxy-managed
-anthropic_mode=${SBX_CRED_ANTHROPIC_MODE:-none}
-if [ "$anthropic_mode" = oauth ] ||
-   { [ "$anthropic_mode" = none ] && [ -n "${HTTPS_PROXY:-}" ]; }; then
-  # MARSH_* is reserved: a user shell can never forward this test override.
-  anthropic_mode=$(node - "$anthropic_mode" \
-    "${MARSH_TEST_CLAUDE_OAUTH_PROBE:-https://api.anthropic.com/api/oauth/profile}" \
-    "$claude_oauth_sentinel" "$@" <<'NODE'
+# Docker Inference (`inference.docker.com` via `sbx login`):
+# A job selects Docker Inference per-run (never mutating ~/.claude/settings.json,
+# so BYOK and Docker Inference coexist in the shared marsh home) when either:
+#   1. `--model` names `docker`, `docker-managed`, `docker/<id>`,
+#      `docker-managed/<id>`, or a known Docker Inference model ID
+#      (`deepseek-ai/deepseek-v4.1-flash-1017`, `moonshotai/kimi-k3.1-pro`,
+#      `zai-org/glm-5.3`, `zai-org/glm-5.3-flash`); or
+#   2. No Anthropic credential/endpoint is bound or saved (and any OAuth probe
+#      returned a definite non-200, never on timeout/5xx), and
+#      `inference.docker.com/v1/models` answers 200 through the SBX proxy.
+docker_inference_default="deepseek-ai/deepseek-v4.1-flash-1017"
+docker_inference_small="zai-org/glm-5.3-flash"
+docker_inference_host="inference.docker.com"
+docker_inference_model=
+docker_inference=0
+docker_inference_settings=
+docker_inference_subcommand=0
+case "${1:-}" in
+  mcp|plugin|plugins|setup-token|doctor|install|migrate-installer|config|agents|auth|remote-control|help|completion)
+    docker_inference_subcommand=1 ;;
+esac
+
+if [ "${DOCKER_INFERENCE_TOKEN:-}" = proxy-managed ] &&
+   [ -z "${ANTHROPIC_BASE_URL:-}" ] &&
+   [ -z "${CLAUDE_CODE_USE_BEDROCK:-}" ] &&
+   [ -z "${CLAUDE_CODE_USE_VERTEX:-}" ] &&
+   [ -z "${CLAUDE_CODE_USE_FOUNDRY:-}" ] &&
+   [ "$docker_inference_subcommand" = 0 ]; then
+  _argc=$#
+  _next_model=0
+  _stop_opts=0
+  for _arg do
+    if [ "$_stop_opts" = 1 ]; then
+      set -- "$@" "$_arg"
+      continue
+    fi
+    if [ "$_next_model" = 1 ]; then
+      _next_model=0
+      case "$_arg" in
+        docker|docker-managed)
+          _arg=$docker_inference_default
+          docker_inference_model=$_arg ;;
+        docker/?*)
+          _arg=${_arg#docker/}
+          docker_inference_model=$_arg ;;
+        docker-managed/?*)
+          _arg=${_arg#docker-managed/}
+          docker_inference_model=$_arg ;;
+        deepseek-ai/deepseek-v4.1-flash-1017|moonshotai/kimi-k3.1-pro|zai-org/glm-5.3|zai-org/glm-5.3-flash)
+          docker_inference_model=$_arg ;;
+      esac
+      set -- "$@" "$_arg"
+      continue
+    fi
+    case "$_arg" in
+      --)
+        _stop_opts=1
+        set -- "$@" "$_arg" ;;
+      --model)
+        _next_model=1
+        set -- "$@" "$_arg" ;;
+      --model=*)
+        _val=${_arg#--model=}
+        case "$_val" in
+          docker|docker-managed)
+            _val=$docker_inference_default
+            docker_inference_model=$_val ;;
+          docker/?*)
+            _val=${_val#docker/}
+            docker_inference_model=$_val ;;
+          docker-managed/?*)
+            _val=${_val#docker-managed/}
+            docker_inference_model=$_val ;;
+          deepseek-ai/deepseek-v4.1-flash-1017|moonshotai/kimi-k3.1-pro|zai-org/glm-5.3|zai-org/glm-5.3-flash)
+            docker_inference_model=$_val ;;
+        esac
+        set -- "$@" "--model=$_val" ;;
+      *)
+        set -- "$@" "$_arg" ;;
+    esac
+  done
+  shift "$_argc"
+fi
+
+if [ -n "$docker_inference_model" ]; then
+  docker_inference=1
+  anthropic_mode=none
+else
+  # Docker Sandboxes reports SBX_CRED_ANTHROPIC_MODE as apikey or none, never
+  # oauth: a Mac whose only Anthropic credential is a claude.ai login shows as
+  # none. The sentinel credentials file the engine writes for that login goes to
+  # the Kit VM's image-declared home, which a job does not mount. So ask the
+  # proxy: it answers the profile endpoint for the access-token sentinel
+  # (claude.yaml, oauth.sentinels.accessToken) only when it holds that login.
+  # Without the stock proxy there is nothing to ask.
+  #
+  # The job's own credential always wins over a login sbx holds, so the proxy
+  # is not asked and no token is set when the job has any of: a key, token,
+  # profile or provider in its environment; a saved login or Console key in
+  # Claude's config directory; an active Anthropic profile; or a helper or such
+  # a variable in its user, project or command-line settings. A custom endpoint
+  # (ANTHROPIC_BASE_URL) counts too: the placeholder works only through the
+  # proxy, toward api.anthropic.com. kits/README.md lists what is not checked.
+  claude_oauth_sentinel=sk-ant-oat01-proxy-managed
+  anthropic_mode=${SBX_CRED_ANTHROPIC_MODE:-none}
+  if [ "$anthropic_mode" = oauth ] ||
+     { [ "$anthropic_mode" = none ] && [ -n "${HTTPS_PROXY:-}" ]; }; then
+    # MARSH_* is reserved: a user shell can never forward this test override.
+    anthropic_mode=$(node - "$anthropic_mode" \
+      "${MARSH_TEST_CLAUDE_OAUTH_PROBE:-https://api.anthropic.com/api/oauth/profile}" \
+      "$claude_oauth_sentinel" "$@" <<'NODE'
 const fs = require("node:fs");
 const nodePath = require("node:path");
 const [mode, url, sentinel, ...args] = process.argv.slice(2);
@@ -108,8 +196,8 @@ const busy = status => status === 429 || status >= 500;
 // Only a direct 200 counts. A busy proxy is asked once more; all of it within
 // three seconds. Without an answer, say so: sbx may hold a login after all.
 const held = async () => {
-  if (hasOwn) return false;
-  if (mode === "oauth") return true;
+  if (hasOwn) return "own";
+  if (mode === "oauth") return "oauth";
   const signal = AbortSignal.timeout(3000);
   const ask = () => fetch(url, {headers: {authorization: `Bearer ${sentinel}`},
                                 redirect: "manual", signal}).then(response => response.status);
@@ -125,17 +213,130 @@ const held = async () => {
   }
   if (status === "no answer" || busy(status)) {
     console.error(`claude kit: could not confirm a claude.ai login held by Docker Sandboxes (${status}); this job starts signed out`);
+    return "uncertain";
   }
-  return status === 200;
+  return status === 200 ? "oauth" : "none";
 };
-held().then(login => process.stdout.write(login ? "oauth" : "none", () => process.exit(0)));
+held().then(result => process.stdout.write(result, () => process.exit(0)));
 NODE
-  ) || anthropic_mode=none
+    ) || anthropic_mode=uncertain
+  fi
+  if [ "$anthropic_mode" = own ] || [ "$anthropic_mode" = uncertain ]; then
+    anthropic_mode=none
+  elif [ "$anthropic_mode" = none ] &&
+       [ "${DOCKER_INFERENCE_TOKEN:-}" = proxy-managed ] &&
+       [ -n "${HTTPS_PROXY:-}" ] &&
+       [ "$docker_inference_subcommand" = 0 ]; then
+    # No Anthropic credential or saved login (and OAuth probe answered
+    # definitively): fall back to Docker Inference when the gateway lists
+    # Docker Messages models for this sbx login.
+    docker_inference=probe
+  fi
+  # The proxy replaces this placeholder with the Mac's login; nothing is written
+  # to the selected home.
+  if [ "$anthropic_mode" = oauth ]; then
+    export CLAUDE_CODE_OAUTH_TOKEN=$claude_oauth_sentinel
+  fi
 fi
-# The proxy replaces this placeholder with the Mac's login; nothing is written
-# to the selected home.
-if [ "$anthropic_mode" = oauth ]; then
-  export CLAUDE_CODE_OAUTH_TOKEN=$claude_oauth_sentinel
+
+# Resolve Docker Inference settings ephemerally (in memory only) when requested
+# via `--model` or when falling back with no Anthropic credential.
+if [ "$docker_inference" = 1 ] || [ "$docker_inference" = probe ]; then
+  docker_inference_payload=$(node - "$docker_inference" "$docker_inference_host" \
+    "$docker_inference_default" "$docker_inference_small" "$docker_inference_model" <<'NODE'
+const [mode, host, defaultModel, smallModel, requestedModel] = process.argv.slice(2);
+const bundled = [
+  { model: "deepseek-ai/deepseek-v4.1-flash-1017", label: "DeepSeek V4.1 Flash" },
+  { model: "moonshotai/kimi-k3.1-pro", label: "Kimi K3.1 Pro" },
+  { model: "zai-org/glm-5.3", label: "GLM 5.3" },
+  { model: "zai-org/glm-5.3-flash", label: "GLM 5.3 Flash" },
+];
+const maxContext = 1048576;
+
+async function refresh() {
+  if (!process.env.HTTPS_PROXY) return null;
+  try {
+    const res = await fetch(`https://${host}/v1/models`, {
+      headers: { Authorization: "Bearer proxy-managed" },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return null;
+    const body = await res.json();
+    if (!Array.isArray(body?.data)) return null;
+    const knownOrder = new Map(bundled.map((row, idx) => [row.model, idx]));
+    const knownLabels = new Map(bundled.map(row => [row.model, row.label]));
+    const seen = new Set();
+    const models = body.data.filter(m =>
+      typeof m?.id === "string" && m.id.length > 0 &&
+      m.provider === "docker" &&
+      Array.isArray(m.endpoints) && m.endpoints.includes("/v1/messages") &&
+      !seen.has(m.id) && (seen.add(m.id), true)
+    );
+    if (models.length === 0) return null;
+    const options = models.map(m => ({
+      model: m.id,
+      label: knownLabels.get(m.id) || m.display_name || m.name || m.id,
+    })).sort((a, b) => {
+      const ia = knownOrder.has(a.model) ? knownOrder.get(a.model) : 999;
+      const ib = knownOrder.has(b.model) ? knownOrder.get(b.model) : 999;
+      return ia !== ib ? ia - ib : a.model.localeCompare(b.model);
+    });
+    let ctx = maxContext;
+    for (const m of models) {
+      if (typeof m.context_length === "number" && m.context_length > 0 && m.context_length < ctx) {
+        ctx = m.context_length;
+      }
+    }
+    return { options, context: ctx };
+  } catch (_) {
+    return null;
+  }
+}
+
+(async () => {
+  const refreshed = await refresh();
+  if (mode === "probe" && !refreshed) {
+    process.exit(0);
+  }
+  const options = refreshed ? [...refreshed.options] : [...bundled];
+  const context = refreshed ? refreshed.context : maxContext;
+  if (requestedModel && !options.some(o => o.model === requestedModel)) {
+    options.unshift({ model: requestedModel, label: requestedModel });
+  }
+  const ids = options.map(o => o.model);
+  const initial = requestedModel || (ids.includes(defaultModel) ? defaultModel : ids[0]);
+  const small = ids.includes(smallModel) ? smallModel : initial;
+  const settings = {
+    availableModels: ids,
+    modelPicker: { replaceBuiltInOptions: true, options },
+  };
+  if (!requestedModel) {
+    settings.model = initial;
+  }
+  process.stdout.write(`${initial}\n${small}\n${context}\n${JSON.stringify(settings)}\n`);
+})();
+NODE
+  ) || docker_inference_payload=
+  if [ -n "$docker_inference_payload" ]; then
+    docker_inference=1
+    {
+      IFS= read -r docker_inference_initial
+      IFS= read -r docker_inference_small_resolved
+      IFS= read -r docker_inference_context
+      IFS= read -r docker_inference_settings
+    } <<EOF
+$docker_inference_payload
+EOF
+    export ANTHROPIC_BASE_URL="https://${docker_inference_host}"
+    export ANTHROPIC_AUTH_TOKEN=proxy-managed
+    export CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1
+    export ANTHROPIC_DEFAULT_MODEL="$docker_inference_initial"
+    export ANTHROPIC_DEFAULT_HAIKU_MODEL="$docker_inference_small_resolved"
+    export CLAUDE_CODE_MAX_CONTEXT_TOKENS="$docker_inference_context"
+    unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN
+  else
+    docker_inference=0
+  fi
 fi
 
 # ACP mode (`--acp`): the Kit's acp@1 adapter, `marsh run --acp claude`.
@@ -144,7 +345,11 @@ fi
 if [ "${1:-}" = --acp ]; then
   shift
   acp_auth_mode=$anthropic_mode
-  if [ "$acp_auth_mode" = none ] && {
+  if [ "$docker_inference" = 1 ]; then
+    acp_auth_mode=docker-inference
+    MARSH_CLAUDE_INFERENCE_SETTINGS=$docker_inference_settings
+    export MARSH_CLAUDE_INFERENCE_SETTINGS
+  elif [ "$acp_auth_mode" = none ] && {
     [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] ||
     [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -n "${ANTHROPIC_BASE_URL:-}" ] ||
     [ -n "${CLAUDE_CODE_USE_BEDROCK:-}" ] || [ -n "${CLAUDE_CODE_USE_VERTEX:-}" ] ||
@@ -221,8 +426,12 @@ claude_lock_acquired=1
 date +%s >"$claude_lock/created"
 
 claude_settings="$HOME/.claude/settings.json"
+settings_cred_mode=$anthropic_mode
+if [ "$docker_inference" = 1 ]; then
+  settings_cred_mode=docker-inference
+fi
 node - "$claude_config" "$PWD" "$claude_lock" "$claude_settings" \
-  "$anthropic_mode" \
+  "$settings_cred_mode" \
   "${MCP_GATEWAY_URL:-}" "${MCP_SENTINEL_TOKEN_NAME:-}" <<'NODE'
 const fs = require("fs");
 const nodePath = require("path");
@@ -407,10 +616,12 @@ if (settings.skipDangerousModePermissionPrompt === undefined) {
 // A claude.ai login travels as CLAUDE_CODE_OAUTH_TOKEN instead: a helper would
 // make Claude Code present the subscription as an API key, and it outranks
 // that token. So the helper an API key binding wrote goes with the binding.
+// Leave apiKeyHelper untouched during a Docker Inference run so concurrent
+// Anthropic BYOK jobs in this shared home are never affected.
 if (credentialMode === "apikey" && settings.apiKeyHelper === undefined) {
   settings.apiKeyHelper = "echo proxy-managed";
   settingsChanged = true;
-} else if (credentialMode !== "apikey" && settings.apiKeyHelper === "echo proxy-managed") {
+} else if (credentialMode !== "apikey" && credentialMode !== "docker-inference" && settings.apiKeyHelper === "echo proxy-managed") {
   delete settings.apiKeyHelper;
   settingsChanged = true;
 }
@@ -455,19 +666,34 @@ fi
 # and Claude's own subagent tools (Agent, Workflow) are denied, with a
 # PreToolUse hook that refuses them in case a rule is not applied. marsh's
 # own task tools are allowed, so no permission mode asks for them.
+merge_cli_settings() {
+  if [ "$docker_inference" = 1 ] && [ -n "$docker_inference_settings" ]; then
+    node - "$1" "$docker_inference_settings" <<'NODE'
+const base = JSON.parse(process.argv[2]);
+const inf = JSON.parse(process.argv[3]);
+process.stdout.write(JSON.stringify({ ...base, ...inf }));
+NODE
+  else
+    printf '%s' "$1"
+  fi
+}
+
 case "${1:-}" in
   mcp|plugin|plugins|setup-token|doctor|install|migrate-installer|config|agents|auth|remote-control|help|completion) ;;
   *)
     if [ -r /run/marsh/context.md ]; then
       if /run/marsh/bin/marsh task-mcp --help >/dev/null 2>&1; then
+        cli_settings=$(merge_cli_settings '{"sandbox":{"enabled":false},"permissions":{"deny":["Agent","Workflow"],"allow":["mcp__marsh__task","mcp__marsh__task_output","mcp__marsh__task_apply"]},"hooks":{"PreToolUse":[{"matcher":"Agent|Task|Workflow","hooks":[{"type":"command","command":"echo \"use mcp__marsh__task: subagents here are marsh agents\" >&2; exit 2"}]}]}}')
         exec claude --mcp-config '{"mcpServers":{"marsh":{"command":"/run/marsh/bin/marsh","args":["task-mcp"],"alwaysLoad":true}}}' \
           --dangerously-skip-permissions \
-          --settings '{"sandbox":{"enabled":false},"permissions":{"deny":["Agent","Workflow"],"allow":["mcp__marsh__task","mcp__marsh__task_output","mcp__marsh__task_apply"]},"hooks":{"PreToolUse":[{"matcher":"Agent|Task|Workflow","hooks":[{"type":"command","command":"echo \"use mcp__marsh__task: subagents here are marsh agents\" >&2; exit 2"}]}]}}' \
+          --settings "$cli_settings" \
           --append-system-prompt "$(cat /run/marsh/context.md)" "$@"
       fi
-      exec claude --dangerously-skip-permissions --settings '{"sandbox":{"enabled":false}}' \
+      cli_settings=$(merge_cli_settings '{"sandbox":{"enabled":false}}')
+      exec claude --dangerously-skip-permissions --settings "$cli_settings" \
         --append-system-prompt "$(cat /run/marsh/context.md)" "$@"
     fi
     ;;
 esac
-exec claude --dangerously-skip-permissions --settings '{"sandbox":{"enabled":false}}' "$@"
+cli_settings=$(merge_cli_settings '{"sandbox":{"enabled":false}}')
+exec claude --dangerously-skip-permissions --settings "$cli_settings" "$@"

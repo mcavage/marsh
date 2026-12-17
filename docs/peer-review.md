@@ -81,8 +81,12 @@ that hold for both. `pi` does this for `anthropic`
 maker. sbx injects a key only if the host holds it, and the entrypoint
 exports the provider's key variable (`OPENAI_API_KEY`, `GEMINI_API_KEY`, …) as
 a placeholder only then, from `SBX_CRED_<SERVICE>_MODE`; a Kit gets no raw key.
-A vendor with no sbx service, such as DeepSeek, has no key to inject, so no
-Kit reaches it through sbx.
+A Kit that also allows `inference.docker.com` and injects the `sbx-login`
+credential for it reaches the open-weight vendors served by Docker Inference
+(`deepseek`, `moonshotai`, and `zai`): `task(model)` offers their models
+(`deepseek`, `kimi`, `glm`, `glm-flash`) as bare gateway IDs on single-provider
+agents (`claude`, `codex`) and as `docker-managed/<id>` on multi-provider
+agents (`opencode`, `pi`).
 
 ### Which models, and family names
 
@@ -99,7 +103,8 @@ multi-provider agent (Pi) the vendors its Kit reaches, with `vendor/model`
 ids. It names each curated family's newest model that the vendor itself serves
 (never a retired or uncurated model),
 leaves out families more than six months behind the vendor's newest, and
-shows at most eight models per agent. The family name is the last word of the
+shows at most eight first-party models per agent (plus any eligible Docker
+Inference models when the Kit reaches `inference.docker.com`). The family name is the last word of the
 rule that matched (`gpt-*luna*` is `luna`). It does not check that the host
 holds the vendor's key.
 

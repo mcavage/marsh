@@ -57,6 +57,8 @@ if [ "${1:-}" = --acp ]; then
     [ -n "${GEMINI_API_KEY:-}" ] || [ -n "${MISTRAL_API_KEY:-}" ] || [ -n "${XAI_API_KEY:-}" ];
   }; then
     acp_auth_mode=env
+  elif [ "$acp_auth_mode" = none ] && [ "${DOCKER_INFERENCE_TOKEN:-}" = proxy-managed ]; then
+    acp_auth_mode=docker-inference
   fi
   printf 'marsh-auth-mode=%s\n' "$acp_auth_mode" >&2
   PI_ACP_PI_COMMAND=/usr/local/bin/marsh-pi
@@ -72,5 +74,9 @@ fi
 if [ -r /run/marsh/context.md ]; then
   set -- --append-system-prompt /run/marsh/context.md "$@"
 fi
-# marsh-task.mjs registers marsh's task tool in a job that has it.
-exec pi --approve -e /opt/marsh/pi-gateway/mcp-gateway.mjs -e /opt/marsh/pi-gateway/marsh-task.mjs "$@"
+# marsh-task.mjs registers marsh's task tool in a job that has it;
+# docker-inference.mjs registers Docker Inference when sbx exposes its token.
+exec pi --approve \
+  -e /opt/marsh/pi-gateway/mcp-gateway.mjs \
+  -e /opt/marsh/pi-gateway/marsh-task.mjs \
+  -e /opt/marsh/pi-gateway/docker-inference.mjs "$@"

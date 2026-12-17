@@ -24,9 +24,35 @@ CODEX_SQLITE_HOME=$(mktemp -d /tmp/marsh-codex-sqlite.XXXXXX)
 export CODEX_SQLITE_HOME
 
 mode=${SBX_CRED_OPENAI_MODE:-none}
+codex_inference_catalog=
 acp_auth_mode=$mode
 if [ "$acp_auth_mode" = none ] && { [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${OPENAI_BASE_URL:-}" ]; }; then
   acp_auth_mode=env
+elif [ "$acp_auth_mode" = none ] &&
+     [ "${DOCKER_INFERENCE_TOKEN:-}" = proxy-managed ] &&
+     [ -n "${HTTPS_PROXY:-}" ]; then
+  acp_has_own=0
+  if [ -f "$CODEX_HOME/auth.json" ] &&
+     ! grep -Eq '^[[:space:]]*\{[[:space:]]*"OPENAI_API_KEY"[[:space:]]*:[[:space:]]*"proxy-managed"[[:space:]]*\}[[:space:]]*$' "$CODEX_HOME/auth.json"; then
+    acp_has_own=1
+  fi
+  if [ -f "$CODEX_HOME/config.toml" ] &&
+     grep -Eq '^[[:space:]]*model_provider[[:space:]]*=' "$CODEX_HOME/config.toml" &&
+     ! grep -Eq '^[[:space:]]*model_provider[[:space:]]*=[[:space:]]*"sandboxd"' "$CODEX_HOME/config.toml"; then
+    acp_has_own=1
+  fi
+  if [ "$acp_has_own" = 0 ]; then
+    codex_inference_dir=$(mktemp -d /tmp/marsh-codex-inference.XXXXXX)
+    codex_inference_catalog="$codex_inference_dir/models.json"
+    if node /opt/marsh/codex/docker-inference-catalog.mjs \
+        /opt/marsh/codex-acp/node_modules/.bin/codex \
+        "$codex_inference_catalog" "" 1; then
+      acp_auth_mode=docker-inference
+    else
+      rm -rf "$codex_inference_dir"
+      codex_inference_catalog=
+    fi
+  fi
 fi
 printf 'marsh-auth-mode=%s\n' "$acp_auth_mode" >&2
 config="$CODEX_HOME/config.toml"
@@ -96,7 +122,9 @@ export INITIAL_AGENT_MODE
 # In an marsh job, /run/marsh/context.md (how to start child jobs) becomes the
 # sessions' developer instructions through codex-acp's CODEX_CONFIG (merged
 # into a caller's CODEX_CONFIG object); nothing is written to CODEX_HOME.
-if [ -r /run/marsh/context.md ]; then
+# When falling back to Docker Inference, also inject the managed provider into
+# CODEX_CONFIG ephemerally.
+if [ -r /run/marsh/context.md ] || [ -n "$codex_inference_catalog" ]; then
   CODEX_CONFIG=$(node -e '
 const fs = require("fs");
 let config = {};
@@ -106,13 +134,27 @@ if (process.env.CODEX_CONFIG) {
     throw new Error("codex kit (ACP): CODEX_CONFIG must be a JSON object");
   }
 }
-if (config.developer_instructions === undefined) {
-  config.developer_instructions = fs.readFileSync(process.argv[1], "utf8");
+const contextPath = process.argv[1];
+if (contextPath && fs.existsSync(contextPath) && config.developer_instructions === undefined) {
+  config.developer_instructions = fs.readFileSync(contextPath, "utf8");
+}
+const inferenceCatalog = process.argv[3];
+if (inferenceCatalog) {
+  if (config.model === undefined) config.model = "deepseek-ai/deepseek-v4.1-flash-1017";
+  config.model_provider = "docker-managed";
+  config.model_catalog_json = inferenceCatalog;
+  config.web_search = "disabled";
+  config["model_providers.docker-managed.name"] = "Docker Inference";
+  config["model_providers.docker-managed.base_url"] = "https://inference.docker.com/v1";
+  config["model_providers.docker-managed.env_key"] = "DOCKER_INFERENCE_TOKEN";
+  config["model_providers.docker-managed.wire_api"] = "responses";
+  config["model_providers.docker-managed.requires_openai_auth"] = false;
+  config["model_providers.docker-managed.supports_websockets"] = false;
 }
 // With the task tool (`marsh task-mcp`), subagents are marsh agents:
 // Codex'"'"'s own multi-agent tools are off, and the task server (added to
 // each session by mcp-gateway-proxy.mjs) gets the job'"'"'s wall time.
-if (process.argv[2] === "1") {
+if (contextPath && fs.existsSync(contextPath) && process.argv[2] === "1") {
   const agents = config.agents !== null && typeof config.agents === "object" &&
     !Array.isArray(config.agents) ? config.agents : {};
   config.agents = {...agents, enabled: false};
@@ -134,11 +176,11 @@ if (process.argv[2] === "1") {
   }
 }
 process.stdout.write(JSON.stringify(config));
-' /run/marsh/context.md "$(/run/marsh/bin/marsh task-mcp --help >/dev/null 2>&1 && echo 1)")
+' /run/marsh/context.md "$(/run/marsh/bin/marsh task-mcp --help >/dev/null 2>&1 && echo 1)" "$codex_inference_catalog")
   export CODEX_CONFIG
   # The session's MCP servers come from the ACP request, so the proxy adds
   # the task server there.
-  if /run/marsh/bin/marsh task-mcp --help >/dev/null 2>&1; then
+  if [ -r /run/marsh/context.md ] && /run/marsh/bin/marsh task-mcp --help >/dev/null 2>&1; then
     MARSH_TASK_MCP=add
     export MARSH_TASK_MCP
   fi

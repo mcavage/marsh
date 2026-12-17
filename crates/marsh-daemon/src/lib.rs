@@ -4526,6 +4526,23 @@ impl DaemonStore {
         if usage.model.is_none() {
             usage.model.clone_from(&receipt.model);
         }
+        // Codex reports token counts without USD cost. When the job's recorded
+        // model is on Docker Inference's published rate card, compute cost_usd
+        // from those token counts. Other parsers (claude-json, opencode-jsonl,
+        // pi-jsonl) already price or deliberately leave cost_usd unset.
+        if usage.cost_usd.is_none()
+            && usage.source == marsh_contracts::usage::CODEX_JSONL
+            && let Some(model) = usage.model.as_deref()
+            && let Some(cost) = marsh_contracts::usage::docker_inference_cost_usd(
+                model,
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cached_tokens,
+                usage.cache_write_tokens,
+            )
+        {
+            usage.cost_usd = Some(cost);
+        }
         receipt.usage = Some(usage);
     }
 

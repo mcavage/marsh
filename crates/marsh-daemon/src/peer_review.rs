@@ -457,13 +457,54 @@ fn day_number(date: &str) -> i64 {
     }
 }
 
+/// Docker Inference (`sbx login` credential injected by stock SBX on
+/// `inference.docker.com`).
+pub const DOCKER_INFERENCE_SERVICE: &str = "sbx-login";
+pub const DOCKER_INFERENCE_HOST: &str = "inference.docker.com";
+/// Provider prefix used by multi-provider agents (`opencode`, `pi`) for Docker
+/// Inference models (`docker-managed/<id>`).
+pub const DOCKER_INFERENCE_PROVIDER: &str = "docker-managed";
+
+/// Curated open-weight models served by `inference.docker.com`:
+/// `(vendor, id, class, family_nickname)`.
+const DOCKER_INFERENCE_MODELS: [(&str, &str, ModelClass, &str); 4] = [
+    (
+        "deepseek",
+        "deepseek-ai/deepseek-v4.1-flash-1017",
+        ModelClass::Small,
+        "deepseek",
+    ),
+    (
+        "zai",
+        "zai-org/glm-5.3-flash",
+        ModelClass::Small,
+        "glm-flash",
+    ),
+    ("zai", "zai-org/glm-5.3", ModelClass::Mid, "glm"),
+    (
+        "moonshotai",
+        "moonshotai/kimi-k3.1-pro",
+        ModelClass::Large,
+        "kimi",
+    ),
+];
+
+fn reaches_docker_inference(reaches: &BTreeMap<String, BTreeSet<String>>) -> bool {
+    reaches
+        .get(DOCKER_INFERENCE_SERVICE)
+        .is_some_and(|hosts| hosts.contains(DOCKER_INFERENCE_HOST))
+}
+
 /// The models an agent can run, from its Kit's credential services and, for
 /// a multi-provider agent, the vendors its Kit reaches: what the `task`
-/// tool lists for it (`ClassTable::choices`).
+/// tool lists for it (`ClassTable::choices`). When the Kit also reaches
+/// Docker Inference (`sbx-login` on `inference.docker.com`), its curated
+/// open-weight models are included (`docker-managed/<id>` for multi-provider
+/// agents, bare `<id>` for single-provider agents).
 #[must_use]
 pub fn agent_choices(
     table: &ClassTable,
-    agent: &str,
+    _agent: &str,
     services: &[String],
     reaches: &BTreeMap<String, Vec<String>>,
 ) -> Vec<ModelChoice> {
@@ -476,7 +517,7 @@ pub fn agent_choices(
         VENDOR_HOSTS
             .iter()
             .map(|(vendor, _)| (*vendor).to_owned())
-            .filter(|vendor| cannot_reach(agent, vendor, &reaches).is_none())
+            .filter(|vendor| direct_vendor_reached(vendor, &reaches))
             .collect::<Vec<_>>()
     } else {
         services
@@ -486,7 +527,32 @@ pub fn agent_choices(
             .into_iter()
             .collect()
     };
-    table.choices(&vendors, any)
+    let mut choices = table.choices(&vendors, any);
+    if reaches_docker_inference(&reaches) {
+        for (_, id, default_class, family) in DOCKER_INFERENCE_MODELS {
+            // Honor $MARSH_HOME/model-classes.yaml overrides and retirements.
+            let Some(classified) = table.classify(id).filter(|found| found.eligible) else {
+                continue;
+            };
+            let class = classified.class.unwrap_or(default_class);
+            if choices
+                .iter()
+                .any(|existing| existing.family == family || existing.model == id)
+            {
+                continue;
+            }
+            choices.push(ModelChoice {
+                model: if any {
+                    format!("{DOCKER_INFERENCE_PROVIDER}/{id}")
+                } else {
+                    id.to_owned()
+                },
+                class: class.name().to_owned(),
+                family: family.to_owned(),
+            });
+        }
+    }
+    choices
 }
 
 /// `nickname` (a family such as `astra`) as the model id `choices` gives it;
@@ -988,9 +1054,12 @@ pub fn load(scope: &Path, agents: &BTreeMap<String, AgentFacts>) -> PeerReviewSt
                         "{}'s Kit declares no model option (org.marsh/agent-model@1)",
                         entry.agent
                     )),
-                    Some(facts) if facts.multi_provider => {
-                        cannot_reach(&entry.agent, &reviewer.vendor, &facts.reaches)
-                    }
+                    Some(facts) if facts.multi_provider => cannot_reach(
+                        &entry.agent,
+                        &reviewer.vendor,
+                        Some(&entry.model),
+                        &facts.reaches,
+                    ),
                     Some(_) => None,
                 }
             };
@@ -1132,14 +1201,38 @@ const VENDOR_HOSTS: [(&str, &str); 6] = [
     ("deepseek", "api.deepseek.com"),
 ];
 
+fn direct_vendor_reached(vendor: &str, reaches: &BTreeMap<String, BTreeSet<String>>) -> bool {
+    VENDOR_HOSTS
+        .iter()
+        .find(|(name, _)| *name == vendor)
+        .is_some_and(|(_, host)| {
+            reaches
+                .get(vendor)
+                .is_some_and(|hosts| hosts.contains(*host))
+        })
+}
+
 /// Why a multi-provider `agent` cannot use `vendor`'s models: its Kit must
 /// allow the vendor's API host and inject the vendor's key for it
-/// (`reaches`, per credential service).
+/// (`reaches`, per credential service), or (when `model` names the
+/// `docker-managed/` provider) reach Docker Inference for a vendor that
+/// `inference.docker.com` serves.
 fn cannot_reach(
     agent: &str,
     vendor: &str,
+    model: Option<&str>,
     reaches: &BTreeMap<String, BTreeSet<String>>,
 ) -> Option<String> {
+    let uses_docker_provider = model
+        .is_some_and(|id| id.starts_with("docker-managed/") && id.len() > "docker-managed/".len());
+    if uses_docker_provider
+        && reaches_docker_inference(reaches)
+        && DOCKER_INFERENCE_MODELS
+            .iter()
+            .any(|(served, ..)| *served == vendor)
+    {
+        return None;
+    }
     let Some((_, host)) = VENDOR_HOSTS.iter().find(|(name, _)| *name == vendor) else {
         return Some(format!(
             "{agent} can't reach {vendor}: marsh does not know its API host"
@@ -1199,7 +1292,7 @@ pub fn detect(
         {
             let named = facts.services.contains(vendor);
             let refusal = if any {
-                cannot_reach(agent, vendor, &facts.reaches)
+                cannot_reach(agent, vendor, None, &facts.reaches)
             } else {
                 None
             };
@@ -1237,6 +1330,51 @@ pub fn detect(
             allow_uncurated: None,
         })
     };
+    let mut ready: Vec<DropInReviewer> = chosen
+        .iter()
+        .filter_map(|((class, vendor), (_, agent, qualified))| {
+            reviewer(*class, vendor, agent.clone(), *qualified)
+        })
+        .collect();
+    if credentials.contains(DOCKER_INFERENCE_SERVICE) {
+        // When the user is signed into `sbx` and a Kit reaches Docker
+        // Inference, add its open-weight models for any `(class, vendor)` not
+        // already covered by a direct vendor key. Prefer multi-provider agents
+        // (`opencode`, `pi`) so a single-provider agent's BYOK default stays
+        // primary; fall back to any agent that reaches `inference.docker.com`.
+        let inference_agent = agents
+            .iter()
+            .filter(|(_, facts)| reaches_docker_inference(&facts.reaches))
+            .min_by_key(|(name, facts)| (!facts.services.contains(ANY_PROVIDER), name.as_str()));
+        if let Some((agent, facts)) = inference_agent {
+            let qualified = facts.services.contains(ANY_PROVIDER);
+            for (vendor, id, default_class, _) in DOCKER_INFERENCE_MODELS {
+                let Some(classified) = table.classify(id).filter(|found| found.eligible) else {
+                    continue;
+                };
+                let class = classified.class.unwrap_or(default_class);
+                let key = (class, vendor.to_owned());
+                if chosen.contains_key(&key) {
+                    continue;
+                }
+                chosen.insert(key, (usize::MAX, agent.clone(), qualified));
+                ready.push(DropInReviewer {
+                    model: if qualified {
+                        format!("{DOCKER_INFERENCE_PROVIDER}/{id}")
+                    } else {
+                        id.to_owned()
+                    },
+                    agent: agent.clone(),
+                    class: Some(class),
+                    vendor: Some(vendor.to_owned()),
+                    allow_uncurated: None,
+                });
+            }
+        }
+    }
+    ready.sort_by(|a, b| {
+        (a.class, &a.vendor, &a.agent, &a.model).cmp(&(b.class, &b.vendor, &b.agent, &b.model))
+    });
     Detected {
         unreachable: blocked
             .into_iter()
@@ -1245,12 +1383,7 @@ pub fn detect(
                 Some((reviewer(class, &vendor, agent, true)?, reason))
             })
             .collect(),
-        ready: chosen
-            .into_iter()
-            .filter_map(|((class, vendor), (_, agent, qualified))| {
-                reviewer(class, &vendor, agent, qualified)
-            })
-            .collect(),
+        ready,
     }
 }
 
@@ -2591,5 +2724,108 @@ mod tests {
         assert!(glob("sonnet", "sonnet"));
         assert!(!glob("sonnet", "sonnet-4"));
         assert!(!glob("a*a", "a"));
+    }
+
+    #[test]
+    fn docker_inference_models_appear_in_choices_and_peer_review_when_kit_reaches_gateway() {
+        let table = ClassTable::builtin();
+        let inference_reaches = BTreeMap::from([(
+            DOCKER_INFERENCE_SERVICE.to_owned(),
+            vec![DOCKER_INFERENCE_HOST.to_owned()],
+        )]);
+        // Single-provider agent (`claude`): gets bare gateway IDs alongside Anthropic.
+        let claude = agent_choices(
+            &table,
+            "claude",
+            &["anthropic".to_owned(), DOCKER_INFERENCE_SERVICE.to_owned()],
+            &inference_reaches,
+        );
+        assert_eq!(
+            resolve_family(&claude, "kimi").unwrap().map(|c| c.model),
+            Some("moonshotai/kimi-k3.1-pro".to_owned())
+        );
+        assert_eq!(
+            resolve_family(&claude, "deepseek")
+                .unwrap()
+                .map(|c| c.model),
+            Some("deepseek-ai/deepseek-v4.1-flash-1017".to_owned())
+        );
+        // Multi-provider agent (`opencode`): gets `docker-managed/<id>` IDs.
+        let opencode = agent_choices(
+            &table,
+            "opencode",
+            &[ANY_PROVIDER.to_owned(), DOCKER_INFERENCE_SERVICE.to_owned()],
+            &inference_reaches,
+        );
+        assert_eq!(
+            resolve_family(&opencode, "kimi").unwrap().map(|c| c.model),
+            Some("docker-managed/moonshotai/kimi-k3.1-pro".to_owned())
+        );
+        assert_eq!(
+            resolve_family(&opencode, "glm").unwrap().map(|c| c.model),
+            Some("docker-managed/zai-org/glm-5.3".to_owned())
+        );
+        // Every advertised Docker Inference model is classified as curated/eligible.
+        for choice in &opencode {
+            let found = table.classify(&choice.model).unwrap();
+            assert!(found.eligible, "{choice:?}: {found:?}");
+        }
+        // Multi-provider reachability accepts `docker-managed/` models served by
+        // Docker Inference, while still refusing direct-vendor IDs with no key.
+        let reaches_set = BTreeMap::from([(
+            DOCKER_INFERENCE_SERVICE.to_owned(),
+            BTreeSet::from([DOCKER_INFERENCE_HOST.to_owned()]),
+        )]);
+        for (vendor, id) in [
+            ("deepseek", "deepseek-ai/deepseek-v4.1-flash-1017"),
+            ("moonshotai", "moonshotai/kimi-k3.1-pro"),
+            ("zai", "zai-org/glm-5.3"),
+        ] {
+            let docker_id = format!("docker-managed/{id}");
+            assert_eq!(
+                cannot_reach("opencode", vendor, Some(&docker_id), &reaches_set),
+                None
+            );
+            assert!(
+                cannot_reach("opencode", vendor, Some(id), &reaches_set).is_some(),
+                "direct {vendor} ID should not pass via Docker Inference"
+            );
+        }
+        // Detection with `sbx-login` picks Docker Inference reviewers when no direct key covers them.
+        let agents = BTreeMap::from([
+            (
+                "claude".to_owned(),
+                agent(
+                    &["anthropic", DOCKER_INFERENCE_SERVICE],
+                    &[(DOCKER_INFERENCE_SERVICE, DOCKER_INFERENCE_HOST)],
+                ),
+            ),
+            (
+                "opencode".to_owned(),
+                agent(
+                    &[ANY_PROVIDER, DOCKER_INFERENCE_SERVICE],
+                    &[(DOCKER_INFERENCE_SERVICE, DOCKER_INFERENCE_HOST)],
+                ),
+            ),
+        ]);
+        let found = detect(
+            &table,
+            &agents,
+            &set(&["anthropic", DOCKER_INFERENCE_SERVICE]),
+        );
+        assert!(
+            found.ready.iter().any(|r| r.agent == "opencode"
+                && r.model == "docker-managed/moonshotai/kimi-k3.1-pro"
+                && r.class == Some(ModelClass::Large)),
+            "{:?}",
+            found.ready
+        );
+        assert!(
+            found.ready.iter().any(|r| r.agent == "opencode"
+                && r.model == "docker-managed/zai-org/glm-5.3"
+                && r.class == Some(ModelClass::Mid)),
+            "{:?}",
+            found.ready
+        );
     }
 }

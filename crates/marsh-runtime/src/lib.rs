@@ -89,10 +89,14 @@ const PROXY_VARIABLES: &[&str] = &[
     "SBX_CRED_ANTHROPIC_MODE",
     "SBX_CRED_OPENAI_MODE",
     "SBX_CRED_GOOGLE_MODE",
+    "SBX_CRED_MISTRAL_MODE",
+    "SBX_CRED_XAI_MODE",
+    "SBX_CRED_OPENROUTER_MODE",
     "SBX_CRED_PARALLEL_MODE",
     "SBX_CRED_GITHUB_MODE",
     "SBX_CRED_SBX-LOGIN_MODE",
     "DOCKER_TOKEN",
+    "DOCKER_INFERENCE_TOKEN",
     "MCP_GATEWAY_URL",
     "MCP_SENTINEL_TOKEN_NAME",
 ];
@@ -2020,6 +2024,9 @@ fn validate_sbx_environment(
             "SBX_CRED_ANTHROPIC_MODE"
             | "SBX_CRED_OPENAI_MODE"
             | "SBX_CRED_GOOGLE_MODE"
+            | "SBX_CRED_MISTRAL_MODE"
+            | "SBX_CRED_XAI_MODE"
+            | "SBX_CRED_OPENROUTER_MODE"
             | "SBX_CRED_PARALLEL_MODE"
             | "SBX_CRED_GITHUB_MODE"
             | "SBX_CRED_SBX-LOGIN_MODE"
@@ -2027,7 +2034,7 @@ fn validate_sbx_environment(
             {
                 return Err(invalid_sbx_environment(name));
             }
-            "DOCKER_TOKEN" if bytes != b"proxy-managed" => {
+            "DOCKER_TOKEN" | "DOCKER_INFERENCE_TOKEN" if bytes != b"proxy-managed" => {
                 return Err(invalid_sbx_environment(name));
             }
             "MCP_GATEWAY_URL" | "MCP_SENTINEL_TOKEN_NAME"

@@ -54,6 +54,9 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
  && node_modules/.bin/codex --version
 COPY --chmod=0644 mcp-gateway-proxy.mjs /opt/marsh/codex-acp/mcp-gateway-proxy.mjs
 COPY --chmod=0755 acp-entrypoint.sh /opt/marsh/codex-acp/marsh-acp.sh
+RUN install -d -m 0755 /opt/marsh/codex
+COPY --chmod=0644 docker-managed-prompts.json /opt/marsh/codex/docker-managed-prompts.json
+COPY --chmod=0755 docker-inference-catalog.mjs /opt/marsh/codex/docker-inference-catalog.mjs
 
 # Docker Compose plugin, pinned with a SHA-256 (image-base/docker-compose.sh).
 # The image already has the docker CLI (docker-ce-cli from kit-vm.packages).
@@ -70,6 +73,7 @@ COPY --from=compose /out/ /usr/local/
 COPY --from=build /out/usr/local/bin/ /usr/local/bin/
 COPY --from=build /out/usr/local/share/licenses/ /usr/local/share/licenses/
 COPY --from=npm /opt/marsh/codex-acp /opt/marsh/codex-acp
+COPY --from=npm /opt/marsh/codex /opt/marsh/codex
 COPY --chmod=0755 marsh-entrypoint.sh /usr/local/bin/marsh-codex
 LABEL com.docker.sandboxes.start-docker=true
 # The marsh Kit contract this image implements (marsh_contracts::kit_source):
@@ -93,6 +97,12 @@ RUN --mount=type=bind,source=image-base/smoke.sh,target=/tmp/smoke.sh sh /tmp/sm
  && pdftoppm -v 2>/dev/null && pdftotext -v 2>/dev/null \
  && test "$(command -v codex)" = /usr/local/bin/codex \
  && test "$(codex --version 2>/dev/null)" = "codex-cli ${CODEX_VERSION}"
+USER agent
+RUN test -r /opt/marsh/codex/docker-managed-prompts.json \
+ && test -x /opt/marsh/codex/docker-inference-catalog.mjs \
+ && node /opt/marsh/codex/docker-inference-catalog.mjs /usr/local/bin/codex /tmp/smoke-catalog.json "" 0 \
+ && node -e 'const c=JSON.parse(require("fs").readFileSync("/tmp/smoke-catalog.json","utf8")); if (!Array.isArray(c.models) || c.models.length < 4) process.exit(1);' \
+ && rm -f /tmp/smoke-catalog.json
 
 FROM image
 RUN --mount=type=bind,from=smoke,source=/smoke.ok,target=/tmp/smoke.ok test -f /tmp/smoke.ok

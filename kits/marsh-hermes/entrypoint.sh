@@ -27,11 +27,25 @@ esac
 # First run: start from the defaults, using the provider of a key SBX manages.
 # Afterwards the config is yours.
 config="$HOME/.hermes/config.yaml"
+first_run=0
 if [ ! -e "$config" ]; then
+  first_run=1
   if [ -n "$provider" ]; then
     printf 'model:\n  provider: %s\n\n' "$provider" > "$config"
   fi
   cat /opt/hermes/defaults/config.yaml >> "$config"
+fi
+# Docker Inference (`inference.docker.com` via `sbx login`): register the
+# `docker-managed` provider, and select it as default on first run when no
+# BYOK provider key is bound.
+if [ "${DOCKER_INFERENCE_TOKEN:-}" = proxy-managed ]; then
+  select_docker_default=0
+  if [ "$first_run" = 1 ] && [ -z "$provider" ]; then
+    select_docker_default=1
+  fi
+  /opt/hermes/src/.venv/bin/python /opt/hermes/defaults/docker_inference.py \
+    "$config" "$select_docker_default" ||
+    echo 'hermes kit: could not configure Docker Inference in config.yaml' >&2
 fi
 # The sandbox's MCP gateway (your work tools): keep an `mcp-gateway` entry
 # pointing at it. The bearer is SBX's sentinel name; SBX swaps in the real

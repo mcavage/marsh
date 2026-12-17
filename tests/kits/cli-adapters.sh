@@ -159,7 +159,9 @@ arg=--approve
 arg=-e
 arg=/opt/marsh/pi-gateway/mcp-gateway.mjs
 arg=-e
-arg=/opt/marsh/pi-gateway/marsh-task.mjs'
+arg=/opt/marsh/pi-gateway/marsh-task.mjs
+arg=-e
+arg=/opt/marsh/pi-gateway/docker-inference.mjs'
 test "$(cat "$root/pi-pipe/stdin")" = 'prompt over stdin'
 
 # Explicit subcommands and options reach the real CLI exactly once and in
@@ -195,6 +197,8 @@ arg=-e
 arg=/opt/marsh/pi-gateway/mcp-gateway.mjs
 arg=-e
 arg=/opt/marsh/pi-gateway/marsh-task.mjs
+arg=-e
+arg=/opt/marsh/pi-gateway/docker-inference.mjs
 arg=--help'
 
 # A bare Codex invocation on a terminal remains the interactive TUI. Python is
@@ -301,3 +305,82 @@ grep -q '^INITIAL_AGENT_MODE=${INITIAL_AGENT_MODE:-agent-full-access}$' kits/mar
 grep -Fqx '  config["mcp_servers.marsh.command"] = "/run/marsh/bin/marsh";' kits/marsh-codex/acp-entrypoint.sh
 grep -Fqx '  config["mcp_servers.marsh.args"] = ["task-mcp"];' kits/marsh-codex/acp-entrypoint.sh
 grep -Fq 'name: "marsh", command: "/run/marsh/bin/marsh", args: ["task-mcp"]' kits/marsh-codex/mcp-gateway-proxy.mjs
+
+# Docker Inference on Claude routes ephemerally via CLI --settings and rewrites
+# `docker` / `docker-managed/<id>` without mutating ~/.claude/settings.json,
+# while leaving non-Docker slash model IDs untouched.
+cat >"$bin/claude-env" <<'EOF'
+#!/bin/sh
+printf '%s\n' "base=${ANTHROPIC_BASE_URL:-}" "token=${ANTHROPIC_AUTH_TOKEN:-}" "key=${ANTHROPIC_API_KEY:-}" >"$MARSH_TEST_CAPTURE/env"
+for argument in "$@"; do
+  printf 'arg=%s\n' "$argument"
+done >"$MARSH_TEST_CAPTURE/invocation"
+EOF
+chmod 755 "$bin/claude-env"
+mkdir -p "$root/inf-bin" "$root/claude-inf" "$root/claude-inf-home" "$root/claude-other" "$root/claude-other-home"
+cp "$bin/claude-env" "$root/inf-bin/claude"
+PATH="$root/inf-bin:$PATH" \
+  HTTPS_PROXY= \
+  MARSH_TEST_CAPTURE="$root/claude-inf" \
+  MARSH_SELECTED_HOME="$root/claude-inf-home" \
+  DOCKER_INFERENCE_TOKEN=proxy-managed \
+  SBX_CRED_ANTHROPIC_MODE=apikey \
+  sh kits/marsh-claude/marsh-entrypoint.sh --model docker -p hi </dev/null
+grep -Fqx 'base=https://inference.docker.com' "$root/claude-inf/env"
+grep -Fqx 'token=proxy-managed' "$root/claude-inf/env"
+grep -Fqx 'key=' "$root/claude-inf/env"
+grep -Fqx 'arg=deepseek-ai/deepseek-v4.1-flash-1017' "$root/claude-inf/invocation"
+grep -Fq '"replaceBuiltInOptions":true' "$root/claude-inf/invocation"
+test -f "$root/claude-inf-home/.claude/settings.json"
+if grep -Fq 'inference.docker.com' "$root/claude-inf-home/.claude/settings.json"; then
+  echo 'Claude Docker Inference leaked into settings.json' >&2
+  exit 1
+fi
+
+# Non-Docker org/model IDs must not be hijacked to Docker Inference.
+PATH="$root/inf-bin:$PATH" \
+  HTTPS_PROXY= \
+  MARSH_TEST_CAPTURE="$root/claude-other" \
+  MARSH_SELECTED_HOME="$root/claude-other-home" \
+  DOCKER_INFERENCE_TOKEN=proxy-managed \
+  SBX_CRED_ANTHROPIC_MODE=apikey \
+  sh kits/marsh-claude/marsh-entrypoint.sh --model other-org/custom-model -p hi </dev/null
+grep -Fqx 'base=' "$root/claude-other/env"
+grep -Fqx 'arg=other-org/custom-model' "$root/claude-other/invocation"
+
+# Codex must not hijack `--oss` or unknown org/model IDs to Docker Inference.
+mkdir -p "$root/codex-oss" "$root/codex-other"
+DOCKER_INFERENCE_TOKEN=proxy-managed HTTPS_PROXY= \
+  run_adapter codex "$root/codex-oss" --oss -m deepseek-ai/deepseek-v4.1-flash-1017 exec hi </dev/null
+if grep -Fq 'docker-managed' "$root/codex-oss/invocation"; then
+  echo 'Codex --oss was hijacked to Docker Inference' >&2
+  exit 1
+fi
+DOCKER_INFERENCE_TOKEN=proxy-managed HTTPS_PROXY= \
+  run_adapter codex "$root/codex-other" exec -m other-org/custom-model hi </dev/null
+if grep -Fq 'docker-managed' "$root/codex-other/invocation"; then
+  echo 'Codex unknown slash model was hijacked to Docker Inference' >&2
+  exit 1
+fi
+
+# OpenCode registers providers.docker-managed with published rates and does not
+# override default model when a BYOK credential (e.g. Mistral) is present.
+cat >"$bin/opencode" <<'EOF'
+#!/bin/sh
+printf '%s\n' "${OPENCODE_CONFIG_CONTENT:-}" >"$MARSH_TEST_CAPTURE/config.json"
+EOF
+chmod 755 "$bin/opencode"
+opencode_entry="$root/opencode-entrypoint.sh"
+sed "s#/usr/local/bin/opencode#$bin/opencode#g" kits/marsh-opencode/marsh-entrypoint.sh >"$opencode_entry"
+mkdir -p "$root/opencode-byok" "$root/opencode-byok-home"
+PATH="$bin:$PATH" HTTPS_PROXY= \
+  MARSH_TEST_CAPTURE="$root/opencode-byok" \
+  MARSH_SELECTED_HOME="$root/opencode-byok-home" \
+  DOCKER_INFERENCE_TOKEN=proxy-managed \
+  SBX_CRED_MISTRAL_MODE=apikey \
+  sh "$opencode_entry" run hi </dev/null
+node -e '
+const cfg = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (!cfg.providers?.["docker-managed"]?.models?.["zai-org/glm-5.3"]?.cost) process.exit(1);
+if (cfg.model !== undefined) process.exit(2);
+' "$root/opencode-byok/config.json"

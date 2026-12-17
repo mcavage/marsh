@@ -563,6 +563,7 @@ fn nested_job_receives_only_exact_stock_sbx_proxy_plumbing() {
                     ("NODE_USE_ENV_PROXY".into(), "1".into()),
                     ("SBX_CRED_ANTHROPIC_MODE".into(), "apikey".into()),
                     ("SBX_CRED_OPENAI_MODE".into(), "oauth".into()),
+                    ("DOCKER_INFERENCE_TOKEN".into(), "proxy-managed".into()),
                 ],
                 ca.path(),
                 owner,
@@ -577,6 +578,7 @@ fn nested_job_receives_only_exact_stock_sbx_proxy_plumbing() {
             "NODE_USE_ENV_PROXY=1",
             "SBX_CRED_ANTHROPIC_MODE=apikey",
             "SBX_CRED_OPENAI_MODE=oauth",
+            "DOCKER_INFERENCE_TOKEN=proxy-managed",
         ] {
             assert!(environment.contains(&expected), "{expected}");
         }
@@ -659,6 +661,15 @@ fn runtime_profile_rejects_cross_location_or_expanded_authority_before_docker() 
         (SbxRuntimeProfile::CloudV2, forbidden_mcp, "MCP_GATEWAY_URL"),
         (SbxRuntimeProfile::CloudV2, bypass, "NO_PROXY"),
         (SbxRuntimeProfile::CloudV2, secret, "OPENAI_API_KEY"),
+        (
+            SbxRuntimeProfile::Local,
+            vec![
+                ("HTTP_PROXY", "http://gateway.docker.internal:3128"),
+                ("HTTPS_PROXY", "http://gateway.docker.internal:3128"),
+                ("DOCKER_INFERENCE_TOKEN", "canary-not-a-credential"),
+            ],
+            "DOCKER_INFERENCE_TOKEN",
+        ),
     ] {
         let runtime = DockerCliRuntime::new(DockerModel::new(), "/trusted/docker")
             .with_sbx_profile(profile)

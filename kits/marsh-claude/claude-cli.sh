@@ -65,6 +65,12 @@ if (settings === null || Array.isArray(settings) || typeof settings !== "object"
 const sandbox = settings.sandbox !== null && typeof settings.sandbox === "object" &&
   !Array.isArray(settings.sandbox) ? settings.sandbox : {};
 settings.sandbox = {...sandbox, enabled: false};
+if (process.env.MARSH_CLAUDE_INFERENCE_SETTINGS) {
+  const inf = JSON.parse(process.env.MARSH_CLAUDE_INFERENCE_SETTINGS);
+  if (inf !== null && typeof inf === "object" && !Array.isArray(inf)) {
+    Object.assign(settings, inf);
+  }
+}
 if (process.env.MARSH_TASK_TOOL === "1") {
   const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
   const permissions = object(settings.permissions);

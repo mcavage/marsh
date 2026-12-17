@@ -15,6 +15,7 @@ capabilities:
         allow:
           - api.anthropic.com:443
           - generativelanguage.googleapis.com:443
+          - inference.docker.com:443
           - api.github.com:443
           - github.com:443
           - raw.githubusercontent.com:443
@@ -40,6 +41,17 @@ capabilities:
         proxyManaged: true
         inject:
           - {domain: generativelanguage.googleapis.com, header: x-goog-api-key, format: "%s"}
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Docker Inference (open-weight models via your sbx login)
+    config:
+      service: sbx-login
+      phase: runtime
+      apiKey:
+        name: DOCKER_INFERENCE_TOKEN
+        proxyManaged: true
+        inject:
+          - {domain: inference.docker.com, header: Authorization, format: "Bearer %s"}
   - type: com.docker.sandbox/credential@1
     optional: true
     description: GitHub API and CLI access (gh)
