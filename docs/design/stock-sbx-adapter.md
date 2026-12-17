@@ -119,10 +119,11 @@ from SBX's proxy-held credentials.
 The shell VM uses the packaged shell template, built on the DHI Debian ARM64
 base. The adapter installs
 the Linux `marsh` and relay binaries, creates the Mac user's UID/GID, and
-mounts the launch directory at its identical path and the selected home backing
-(`MARSH_HOME/home`, or an ephemeral slot) at `/Users/<user>`. The real Mac home
-is never mounted. Attachment uses `sbx exec -it` or `sbx exec -i`. The relay
-runs as the shell user with a session-scoped socket and token in a 0700
+shows the launch directory at its identical path and the selected home backing
+(`MARSH_HOME/home`, or an ephemeral slot) at `/Users/<user>`. The VM's root
+supervisor binds each of them there from its flat stock mount (see Mounts). The
+real Mac home is never mounted. Attachment uses `sbx exec -it` or `sbx exec -i`.
+The relay runs as the shell user with a session-scoped socket and token in a 0700
 runtime directory; the token never appears in argv, the home, or a job
 environment.
 
@@ -140,6 +141,24 @@ idle mount is replaced only when its source identity changed, and mounts are
 released when the VM is retired. Stock SBX accepts only pathname mount
 sources, so the reopen inside `sbx mount` is an upstream limitation accepted
 under the trusted-host assumption.
+
+Stock SBX 0.56 (0.57.0 has the same check) refuses a live mount that nests
+inside another, and a project usually sits under the selected home. The shell
+VM therefore has `sbx` mount each grant at a flat path,
+`/run/marsh/grants/shell/<64 hex>`, and the VM's root supervisor binds that
+mount at the grant's natural path in the VM's shared mount namespace, so every
+process in the VM sees it, including the VM's own Docker engine. The
+supervisor binds in depth order on every acquisition, because a restarted VM
+keeps its stock mounts and loses its binds. It replaces a stale bind of a flat
+mount that is still mounted, which a previous daemon left at the natural path.
+Before the stock unmount of an idle mount whose source changed it detaches
+every bind of that flat mount, found by mount identity in the VM's mount table
+rather than by path, so a renamed or replaced directory in the writable home
+hides none. An unbind that was never sent leaves the mount in place and fences
+nothing. A refused bind fails that open without quarantining the VM; an
+unverified bind or unbind quarantines it. A shell VM from a marsh that mounted
+at natural paths carries an older marker profile and is replaced. The services
+VM mounts its one project at the natural path, with no bind.
 
 ## Failure behavior
 

@@ -88,6 +88,23 @@ For example, `/tmp` contains the daemon's private runtime directory and
 cannot be mounted as a project. Start marsh from your project or a scratch
 directory outside the protected paths.
 
+### Cannot mount while another volume is mounted on
+
+The message is `cannot mount while another volume is mounted on "PATH"`, from
+`sbx` 0.56 (0.57.0 has the same check), when the project sits under the
+selected home. It comes from an older marsh that mounted the project at its own
+path inside the home. Upgrade marsh: the current one mounts each grant at a
+flat path and binds it, and replaces the old shell VM by itself. Until then,
+start marsh from a project outside the home.
+
+### Shell VM cannot bind PATH at its Mac path
+
+The message is `shell VM cannot bind PATH at its Mac path: ...`. A directory
+on the way to `PATH` in the selected home is a symlink, or `PATH` already
+holds another mount. marsh mounted nothing there and the shell VM is not
+quarantined. Fix the symlink in `MARSH_HOME/home`, or start marsh from another
+directory. No reset is needed.
+
 ## Environment files and MCP connections
 
 Configuration errors name the YAML file. Edit it on the Mac, then finish jobs,

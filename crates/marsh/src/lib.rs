@@ -15,6 +15,7 @@ pub mod registered_commands;
 pub mod session;
 pub mod session_process;
 pub mod shell_choice;
+pub mod shell_mounts;
 pub mod shell_supervisor;
 pub mod split_cli;
 pub mod task_mcp;
