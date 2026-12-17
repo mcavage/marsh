@@ -1091,6 +1091,18 @@ impl StockModel {
             }
             Some(_) => failure(corpus::UNVERIFIED_ALREADY_MOUNTED),
             None => {
+                // Stock >= 0.56 refuses a live mount below or above another
+                // target, before any effect.
+                if let Some(existing) = guest
+                    .mounts
+                    .keys()
+                    .find(|existing| target.starts_with(existing) || existing.starts_with(&target))
+                {
+                    return failure(&corpus::mount_overlap_stderr(
+                        existing,
+                        target.starts_with(existing),
+                    ));
+                }
                 guest.mounts.insert(target, (host, mode));
                 success(Vec::new())
             }
@@ -1111,13 +1123,11 @@ impl StockModel {
         if guest.mounts.remove(&target).is_some() {
             return success(Vec::new());
         }
-        let quoted = |path: &Path| format!("{:?}", path.display().to_string());
-        let message = if guest.mounts.values().any(|(source, _)| *source == host) {
-            corpus::UNVERIFIED_UMOUNT_NOT_BOUND.replace("\"TARGET\"", &quoted(&target))
-        } else {
-            corpus::UNVERIFIED_UMOUNT_NOT_EXPOSED.to_owned()
-        };
-        failure(&message.replace("\"HOST\"", &quoted(&host)))
+        if guest.mounts.values().any(|(source, _)| *source == host) {
+            return failure(&corpus::umount_not_bound_stderr(&host, &target));
+        }
+        let quoted = format!("{:?}", host.display().to_string());
+        failure(&corpus::UNVERIFIED_UMOUNT_NOT_EXPOSED.replace("\"HOST\"", &quoted))
     }
 
     /// "If the sandbox is stopped, it is started first." Stock v0.50.0

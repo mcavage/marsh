@@ -36,6 +36,31 @@ the real ones. A row the
 decoder once rejected as an "unknown row schema" came from a listing with an
 extra key; the decoder now ignores extra keys (see `stock_inventory.rs`).
 
+## `v0.56.0/` — captured
+
+Captured on 2026-12-16 from the installed stock CLI
+(`sbx version v0.56.0 2b95432640d336c41dba1c8fe465a6d10d05468d (build 48145090917.1)`,
+macOS arm64). Unlike the files above, the `.stderr` captures come from
+mutating commands, run against a throwaway sandbox: `sbx mount` of a target
+nested under, and then over, an existing mount's target, and the `sbx umount`
+of the refused spec. Each of those exited 1 with empty stdout.
+
+| File | Command |
+| --- | --- |
+| `version.stdout` | `sbx version` |
+| `mount-overlap-child.stderr` | `sbx mount` of a target below an existing mount's target |
+| `mount-overlap-parent.stderr` | `sbx mount` of a target above an existing mount's target |
+| `umount-not-bound.stderr` | `sbx umount` of the refused child spec |
+
+Edits: host paths were replaced by placeholders (`/Users/user` for the
+existing target, `/Users/user/proj` for the nested one, `HOST` for the host
+path). Wording is otherwise verbatim, including each file's trailing newline.
+
+The refusal is stock sbx's, before any effect, for a live mount only; the
+adapter classifies it as `mount_overlap_refused`. The real 0.56 umount wording
+is `error: umount: nothing to unmount: ...`; `unverified/` keeps the older
+guesses, which differ in their `Error: ` prefix.
+
 ## `v0.46.0/` — derived
 
 No 0.46 binary was available. `ls-json.stdout` is the row a human captured
