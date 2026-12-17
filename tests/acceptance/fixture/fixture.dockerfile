@@ -14,7 +14,7 @@ RUN cargo build --release --locked \
 # a -dev build stage (image-base/assemble-packages.sh).
 FROM ${SHELL_IMAGE} AS base
 
-FROM dhi.io/debian-base:trixie-dev@sha256:d372d0778e3edf15cf6db8d8ff1c3e81e5a527361e961dabeb74fd56245e87ba AS packages
+FROM dhi.io/debian-base:trixie-dev@sha256:7771fbda3978473c89a37d7da1b04adb4cb7699a2c1dc2edd0817aa47855725b AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
 COPY --from=base /etc/passwd /etc/group /base/etc/
 COPY image-base /tmp/marsh-image-base
