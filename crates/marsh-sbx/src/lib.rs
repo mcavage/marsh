@@ -4159,9 +4159,14 @@ impl StockSbx {
                 .map_err(SbxError::from)
         };
         let executed = mount();
-        let no_effect = matches!(&executed, Err(SbxError::Io(error)) if marsh_runtime::command_not_started(error));
         let mut result =
             executed.and_then(|output| Self::require_success("mount shell path", output));
+        // Neither a mount that never started nor stock's overlap refusal took effect.
+        let no_effect = match &result {
+            Err(SbxError::Io(error)) => marsh_runtime::command_not_started(error),
+            Err(error) => mount_overlap_refused(error),
+            Ok(()) => false,
+        };
         if let Err(error) = &result
             && stale_shared_mount_error(error)
         {
@@ -9644,10 +9649,25 @@ fn lost_saved_mount(output: &CommandOutput, shell: bool) -> Option<(PathBuf, Pat
     .then_some((host, target))
 }
 
+/// Stock sbx 0.56's refusal of a live `sbx mount` whose target is an ancestor
+/// or descendant of an existing mount target: `mount: cannot mount while
+/// another volume is mounted on %q`. It is refused before any effect.
+fn mount_overlap_refused(error: &SbxError) -> bool {
+    matches!(
+        error,
+        SbxError::CommandFailed { stderr, .. }
+            if stderr.contains("cannot mount while another volume is mounted on")
+    )
+}
+
 fn stale_shared_mount_error(error: &SbxError) -> bool {
     let SbxError::CommandFailed { stderr, .. } = error else {
         return false;
     };
+    // An overlap with another target is not a stale mount of this one.
+    if mount_overlap_refused(error) {
+        return false;
+    }
     let stderr = stderr.to_ascii_lowercase();
     stderr.contains("already mounted")
         || stderr.contains("already exists")

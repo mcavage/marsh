@@ -393,6 +393,43 @@ fn shell_mounts_project_at_its_natural_path_and_selected_home_at_guest_home() {
 }
 
 #[test]
+fn a_project_nested_under_the_guest_home_is_refused_without_quarantine() {
+    let model = StockModel::new();
+    let adapter = model.adapter();
+    let shell = ShellFixture::new();
+    model.seed_owned(&adapter, SHELL);
+    let vm = shell_vm(SHELL);
+    let nested = directory(shell.dir.path(), "nested");
+    let selected = shell.selected_home();
+    let grants = vec![
+        grant(nested, "/Users/alice/proj", MountAccess::ReadWrite),
+        grant(selected.clone(), "/Users/alice", MountAccess::ReadWrite),
+    ];
+
+    let error = adapter.prepare_shell_mounts(&vm, &grants).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        matches!(&error, SbxError::CommandFailed { .. })
+            && message.contains("cannot mount while another volume is mounted on \"/Users/alice\"")
+            && !message.contains("marsh reset"),
+        "{message}"
+    );
+    // Refused before any effect: nothing to roll back, retry or fence.
+    assert_eq!(model.count("mount"), 2);
+    assert_eq!(model.count("umount"), 0);
+    assert_eq!(
+        model.vm(SHELL).unwrap().mounts,
+        BTreeMap::from([(PathBuf::from("/Users/alice"), (selected, "rw".to_owned()))])
+    );
+
+    // The VM is still usable for a project that does not nest.
+    adapter
+        .prepare_shell_mounts(&vm, &shell_grants(&shell.project(), &shell.selected_home()))
+        .unwrap();
+    assert_eq!(model.vm(SHELL).unwrap().mounts.len(), 2);
+}
+
+#[test]
 fn admitted_shell_mount_rejects_a_replaced_source_before_mount() {
     let model = StockModel::new();
     let adapter = model.adapter();

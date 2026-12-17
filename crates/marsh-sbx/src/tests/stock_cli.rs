@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn every_supported_stock_version_passes_validation() {
-    for version in [&corpus::V047, &corpus::V047_DEV] {
+    for version in [&corpus::V047, &corpus::V047_DEV, &corpus::V056] {
         StockModel::of(version)
             .adapter()
             .validate_supported_version()
@@ -159,4 +159,26 @@ fn cold_preparation_preserves_captured_stock_cli_format_coverage() {
         );
         assert_eq!(model.vm_names(), ["marsh-kit-local"], "{}", version.name);
     }
+}
+
+fn refused(stderr: &str) -> SbxError {
+    SbxError::CommandFailed {
+        operation: "mount shell path",
+        status: Some(1),
+        stderr: stderr.trim().to_owned(),
+    }
+}
+
+#[test]
+fn a_mount_overlap_refusal_is_not_a_stale_mount_of_the_same_target() {
+    for captured in [corpus::OVERLAP_CHILD, corpus::OVERLAP_PARENT] {
+        let error = refused(captured);
+        assert!(mount_overlap_refused(&error), "{captured}");
+        assert!(!stale_shared_mount_error(&error), "{captured}");
+    }
+    let stale = refused(corpus::UNVERIFIED_ALREADY_MOUNTED);
+    assert!(stale_shared_mount_error(&stale));
+    assert!(!mount_overlap_refused(&stale));
+    // `sbx umount` of the refused spec reports nothing to unmount.
+    assert!(!mount_overlap_refused(&refused(corpus::UMOUNT_NOT_BOUND)));
 }
