@@ -53,6 +53,11 @@ flate2 = "1"
 nix = { version = "0.32", features = ["fs", "signal", "user", "term", "ioctl", "process"] }
 rustix = { version = "1.1", features = ["process", "event", "termios"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Shell mount binds (`shell_mounts`): openat2, mkdirat, statx, statvfs, open_tree,
+# move_mount, mount_remount, unmount.
+rustix = { version = "1.1", features = ["fs", "mount", "process", "event", "termios"] }
+
 [build-dependencies]
 marsh-provenance = { path = "../marsh-provenance", features = ["build"] }
 

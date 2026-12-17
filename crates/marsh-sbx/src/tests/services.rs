@@ -454,3 +454,37 @@ fn the_recommended_disk_size_passes_and_the_largest_pool_is_refused_plainly() {
     );
     assert!(model.calls().is_empty());
 }
+
+/// The services VM keeps one project at its natural path, with no bind: its
+/// verification reads that path in the VM's mount table. It has no supervisor
+/// lease, so a bind could not even be sent.
+#[test]
+fn the_services_project_mounts_at_its_natural_path_with_no_bind() {
+    let shell = ShellFixture::new();
+    let model = StockModel::new();
+    let adapter = model.adapter();
+    let (project, name) = owned_services_vm(&model, &adapter, &shell, "project");
+    let admitted = grant(
+        project.clone(),
+        project.to_str().unwrap(),
+        MountAccess::ReadWrite,
+    );
+    let handle = ReadyShellVm {
+        name: name.clone(),
+        user: shell.spec.user.clone(),
+        cold_started: false,
+    };
+
+    let mounts = adapter
+        .prepare_natural_shell_mounts(&handle, std::slice::from_ref(&admitted))
+        .unwrap();
+    let guest = model.vm(&name).unwrap();
+    assert_eq!(
+        guest.mounts,
+        BTreeMap::from([(project.clone(), (project, "rw".to_owned()))])
+    );
+    assert!(guest.binds.is_empty());
+    assert_eq!(model.count("bind"), 0);
+    assert!(model.supervisor_frames().is_empty(), "no supervisor call");
+    adapter.revoke_shell_mounts(&mounts).unwrap();
+}

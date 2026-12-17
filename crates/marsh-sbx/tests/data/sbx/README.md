@@ -52,14 +52,22 @@ of the refused spec. Each of those exited 1 with empty stdout.
 | `mount-overlap-parent.stderr` | `sbx mount` of a target above an existing mount's target |
 | `umount-not-bound.stderr` | `sbx umount` of the refused child spec |
 
-Edits: host paths were replaced by placeholders (`/Users/user` for the
-existing target, `/Users/user/proj` for the nested one, `HOST` for the host
-path). Wording is otherwise verbatim, including each file's trailing newline.
+Edits: host paths were replaced by placeholders. The refusal names the target
+that is already mounted: `/Users/user` in `mount-overlap-child.stderr` (the new
+mount was `/Users/user/proj`) and `/Users/user/proj` in
+`mount-overlap-parent.stderr` (the new mount was `/Users/user`). `HOST` stands
+for the host path in `umount-not-bound.stderr`. Wording is otherwise verbatim,
+including each file's trailing newline.
+
+No `ls --json`, `template ls` or help output was captured from 0.56: the
+`V056` fixture in `src/tests/corpus.rs` reuses v0.47.0's listings and help
+texts and only swaps in this version record.
 
 The refusal is stock sbx's, before any effect, for a live mount only; the
 adapter classifies it as `mount_overlap_refused`. The real 0.56 umount wording
-is `error: umount: nothing to unmount: ...`; `unverified/` keeps the older
-guesses, which differ in their `Error: ` prefix.
+is `error: umount: nothing to unmount: "HOST" is not bound at "TARGET" in the
+sandbox`; the older guess in `unverified/umount-not-exposed.stderr` differs in
+its `Error: ` prefix and in naming no target (`is not exposed`).
 
 ## `v0.46.0/` — derived
 
@@ -81,20 +89,20 @@ reshape real rows.
 
 ## `unverified/` — not captured
 
-Needs a mutating command against a real VM, which is out of bounds here:
+Needs a mutating command against a real VM; the v0.56.0 captures above were
+made on a throwaway sandbox, these were not:
 
 - `mount-already-mounted.stderr`: what a stock that refuses to re-mount an
   existing target would print. v0.47.0 documents mounts as idempotent; the
   adapter still handles this wording (`stale_shared_mount_error`).
-- `umount-not-exposed.stderr`, `umount-not-bound.stderr`: `sbx umount --help`
-  says unmounting a target that is neither mounted nor saved fails. The two
-  messages are the format strings found in the v0.47.0 binary
+- `umount-not-exposed.stderr`: `sbx umount --help` says unmounting a target
+  that is neither mounted nor saved fails. The message is the format string
+  found in the v0.47.0 binary
   (`strings $(readlink -f "$(command -v sbx)") | grep 'nothing to unmount'`):
-  `nothing to unmount: %q is not exposed in the sandbox` and
-  `nothing to unmount: %q is not bound at %q in the sandbox`. `HOST` and
-  `TARGET` stand for the quoted paths, and the `Error: ` prefix is cobra's
-  usual one; neither has been seen from a real run. The adapter relies only on
-  the `nothing to unmount` phrase.
+  `nothing to unmount: %q is not exposed in the sandbox`. `HOST` stands for the
+  quoted path, and the `Error: ` prefix is cobra's usual one; it has not been
+  seen from a real run. The adapter relies only on the `nothing to unmount`
+  phrase. (`umount-not-bound` was captured from v0.56.0 and lives there.)
 
 The missing-VM wording for verbs other than `inspect` (exec, cp, mount, rm,
 stop) is assumed to match `inspect-missing.stderr`; capturing it needs a

@@ -584,6 +584,14 @@ fn dispatch(writer: &Writer, attempts: &Attempts, frame: Down, payload: Vec<u8>)
                 );
             });
         }
+        Down::Mount { seq, op } => {
+            // Not tied to an attempt; slow or stuck mounts never hold the reader.
+            let writer = Arc::clone(writer);
+            thread::spawn(move || {
+                let outcome = crate::shell_mounts::apply(&op);
+                send(&writer, &Up::MountDone { seq, outcome }, &[]);
+            });
+        }
         Down::Release { attempt } => {
             if let Some(state) = lock(attempts).remove(&attempt) {
                 thread::spawn(move || {
