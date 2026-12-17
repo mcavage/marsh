@@ -14,7 +14,7 @@ RUN sh /tmp/marsh-image-base/assemble-packages.sh /base /rootfs @kit-vm @userlan
 
 # Pi, its MCP Gateway and task-tool extensions, and (for ACP mode, `pi --acp`) the community
 # pi-acp adapter, all pinned by package-lock.json.
-FROM dhi.io/node:26-debian13-dev@sha256:fbecb1b29c11578623376bad3bb32a1c7c7b7e92217938627bf58baa3400deaf AS npm
+FROM dhi.io/node:26-debian13-dev@sha256:29eacd308f4d32c5b0ee011bd1aba9a714c3e1bba31d409ffadc107254f6f491 AS npm
 ARG PI_VERSION
 WORKDIR /opt/marsh/pi-gateway
 COPY package.json package-lock.json ./
