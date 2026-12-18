@@ -22,11 +22,12 @@ use signal_hook::{
 use std::process::Stdio;
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     net::Shutdown,
     os::unix::{
-        fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         io::{AsFd, OwnedFd},
         net::{UnixListener, UnixStream},
     },
@@ -140,6 +141,9 @@ const TRANSIENT_BUSY_WAIT: Duration = Duration::from_secs(30);
 const STOCK_SBX_REMOVED: &str = "stock sbx was removed (upgraded?)";
 /// How often an idle daemon looks for its pinned stock SBX executable.
 const STOCK_SBX_PROBE_INTERVAL: Duration = Duration::from_secs(5);
+const ENDPOINT_TOUCH_INTERVAL: Duration = Duration::from_secs(600);
+/// Keep Unix domain socket paths below macOS's 104-byte `sun_path` ceiling.
+const MAX_SOCKET_PATH_BYTES: usize = 100;
 
 /// Why a daemon whose pinned stock SBX executable is gone cannot serve, and
 /// what lets marsh restart it with the new one.
@@ -400,17 +404,115 @@ impl EndpointPaths {
         // Selected-home contents are mounted into shell and job containers.
         // Control credentials therefore live in the user's private host
         // runtime tree, keyed by the selected home's canonical identity.
-        // A fixed root lets shells with different TMPDIR values share it.
+        // Prefer a non-/tmp owner-only directory so macOS's 3-day /tmp sweep
+        // never unlinks a long-lived daemon's socket, lock, or token out from
+        // under it; fall back to /tmp/marsh-<uid> when the path would exceed
+        // the Unix socket limit or no safe user runtime root is available.
+        let runtime_directory = preferred_runtime_base(uid, &canonical, &scope[..16])
+            .unwrap_or_else(|| Path::new("/tmp").join(format!("marsh-{uid}")))
+            .join(&scope[..16]);
+        Ok(Self::in_directory(runtime_directory))
+    }
+
+    /// The `/tmp/marsh-<uid>/<scope16>` endpoint path used by older releases
+    /// (and as a fallback when no shorter non-`/tmp` runtime root is usable).
+    ///
+    /// # Errors
+    /// Rejects non-directories, symlinks, and homes not owned by the current user.
+    pub(crate) fn legacy_for_home(home: &Path) -> Result<Self, DaemonError> {
+        let metadata = fs::symlink_metadata(home)?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(DaemonError::UnsafeHome(home.to_path_buf()));
+        }
+        let uid = rustix::process::getuid().as_raw();
+        if metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
+            return Err(DaemonError::UnsafeHome(home.to_path_buf()));
+        }
+        let canonical = fs::canonicalize(home)?;
+        let scope = hex(&Sha256::digest(canonical.as_os_str().as_encoded_bytes()));
         let runtime_directory = Path::new("/tmp")
             .join(format!("marsh-{uid}"))
             .join(&scope[..16]);
-        Ok(Self {
+        Ok(Self::in_directory(runtime_directory))
+    }
+
+    fn in_directory(runtime_directory: PathBuf) -> Self {
+        Self {
             socket: runtime_directory.join("s"),
             lock: runtime_directory.join("l"),
             token: runtime_directory.join("t"),
             runtime_directory,
-        })
+        }
     }
+}
+
+fn preferred_runtime_base(uid: u32, canonical_home: &Path, scope_prefix: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let candidate = {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        if !home.is_absolute() {
+            return None;
+        }
+        let caches = home.join("Library").join("Caches");
+        let meta = fs::symlink_metadata(&caches).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+            return None;
+        }
+        caches.join("marsh").join("r")
+    };
+    #[cfg(not(target_os = "macos"))]
+    let candidate = {
+        let xdg = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        if !xdg.is_absolute() {
+            return None;
+        }
+        let meta = fs::symlink_metadata(&xdg).ok()?;
+        if meta.file_type().is_symlink()
+            || !meta.is_dir()
+            || meta.uid() != uid
+            || meta.mode() & 0o077 != 0
+        {
+            return None;
+        }
+        xdg.join("marsh")
+    };
+    let runtime_dir = candidate.join(scope_prefix);
+    if runtime_dir.starts_with(canonical_home) || canonical_home.starts_with(&runtime_dir) {
+        return None;
+    }
+    let socket = runtime_dir.join("s");
+    if socket.as_os_str().as_encoded_bytes().len() >= MAX_SOCKET_PATH_BYTES {
+        return None;
+    }
+    Some(candidate)
+}
+
+pub(crate) fn ensure_runtime_base(base: &Path) -> Result<(), DaemonError> {
+    // On macOS, `base` is `<HOME>/Library/Caches/marsh/r`: ensure the `marsh`
+    // parent exists as an owner-only directory before creating `r`.
+    if let Some(parent) = base.parent()
+        && parent.file_name() == Some(OsStr::new("marsh"))
+    {
+        if !parent.exists() {
+            match fs::DirBuilder::new().mode(0o700).create(parent) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        verify_owned_directory(parent)?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+    }
+    if !base.exists() {
+        match fs::DirBuilder::new().mode(0o700).create(base) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    verify_owned_directory(base)?;
+    fs::set_permissions(base, fs::Permissions::from_mode(0o700))?;
+    Ok(())
 }
 
 /// Exclusive lifecycle ownership for one scoped daemon.
@@ -418,6 +520,8 @@ pub struct Lifecycle {
     paths: EndpointPaths,
     _lock: File,
     listener: UnixListener,
+    socket_id: (u64, u64),
+    lock_id: (u64, u64),
 }
 
 impl Lifecycle {
@@ -433,15 +537,7 @@ impl Lifecycle {
             .runtime_directory
             .parent()
             .ok_or_else(|| DaemonError::UnsafeHome(paths.runtime_directory.clone()))?;
-        if !base.exists() {
-            match fs::create_dir(base) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        verify_owned_directory(base)?;
-        fs::set_permissions(base, fs::Permissions::from_mode(0o700))?;
+        ensure_runtime_base(base)?;
         ensure_runtime_directory(&paths.runtime_directory)?;
 
         if paths.lock.exists() {
@@ -459,6 +555,8 @@ impl Lifecycle {
             .mode(0o600)
             .open(&paths.lock)
             .map_err(|error| map_endpoint_collision(error, &paths.lock))?;
+        let lock_meta = lock.metadata()?;
+        let lock_id = (lock_meta.dev(), lock_meta.ino());
         writeln!(&mut lock, "{}", std::process::id())?;
 
         if let Err(error) = remove_owned_orphan(&paths.socket, EndpointKind::Socket)
@@ -479,6 +577,8 @@ impl Lifecycle {
             }
         };
         fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
+        let socket_meta = fs::symlink_metadata(&paths.socket)?;
+        let socket_id = (socket_meta.dev(), socket_meta.ino());
         if let Err(error) = create_token(&paths.token) {
             let _ = fs::remove_file(&paths.socket);
             let _ = fs::remove_file(&paths.lock);
@@ -488,6 +588,8 @@ impl Lifecycle {
             paths,
             _lock: lock,
             listener,
+            socket_id,
+            lock_id,
         })
     }
 
@@ -499,6 +601,51 @@ impl Lifecycle {
     #[must_use]
     pub fn paths(&self) -> &EndpointPaths {
         &self.paths
+    }
+
+    /// Whether the bound socket, lock, and token still exist at their paths
+    /// with the exact inodes this daemon created (guards against external
+    /// `/tmp` cleaners unlinking our endpoint out from under us).
+    #[must_use]
+    pub fn endpoint_alive(&self) -> bool {
+        let same_inode = |path: &Path, expected: (u64, u64)| {
+            fs::symlink_metadata(path).is_ok_and(|meta| (meta.dev(), meta.ino()) == expected)
+        };
+        same_inode(&self.paths.socket, self.socket_id)
+            && same_inode(&self.paths.lock, self.lock_id)
+            && fs::symlink_metadata(&self.paths.token).is_ok_and(|meta| meta.is_file())
+    }
+
+    /// Refresh access/modification timestamps on our owned endpoint files so
+    /// periodic `/tmp` cleaners (when the `/tmp` fallback is used) never treat
+    /// a long-lived daemon's socket, lock, or token as stale.
+    pub fn touch_endpoint(&self) {
+        if !self.endpoint_alive() {
+            return;
+        }
+        let now = rustix::fs::Timestamps {
+            last_access: rustix::fs::Timespec {
+                tv_sec: 0,
+                tv_nsec: rustix::fs::UTIME_NOW,
+            },
+            last_modification: rustix::fs::Timespec {
+                tv_sec: 0,
+                tv_nsec: rustix::fs::UTIME_NOW,
+            },
+        };
+        for path in [
+            &self.paths.runtime_directory,
+            &self.paths.socket,
+            &self.paths.lock,
+            &self.paths.token,
+        ] {
+            let _ = rustix::fs::utimensat(
+                rustix::fs::CWD,
+                path,
+                &now,
+                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            );
+        }
     }
 }
 
@@ -606,9 +753,16 @@ fn verify_endpoint_entry(path: &Path, kind: EndpointKind) -> Result<(), DaemonEr
 
 impl Drop for Lifecycle {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.paths.socket);
-        let _ = fs::remove_file(&self.paths.token);
-        let _ = fs::remove_file(&self.paths.lock);
+        let same_inode = |path: &Path, expected: (u64, u64)| {
+            fs::symlink_metadata(path).is_ok_and(|meta| (meta.dev(), meta.ino()) == expected)
+        };
+        if same_inode(&self.paths.socket, self.socket_id) {
+            let _ = fs::remove_file(&self.paths.socket);
+        }
+        if same_inode(&self.paths.lock, self.lock_id) {
+            let _ = fs::remove_file(&self.paths.token);
+            let _ = fs::remove_file(&self.paths.lock);
+        }
     }
 }
 
@@ -5845,9 +5999,29 @@ impl Server {
         let (mut workers, mut stop_updater) = self.spawn_workers();
         self.spawn_agent_reader();
         let mut next_sbx_probe = Instant::now() + self.stock_sbx_probe_interval;
+        let mut next_endpoint_touch = Instant::now() + ENDPOINT_TOUCH_INTERVAL;
+        let mut endpoint_lost_logged = false;
         while !stop() && !self.shutdown_requested.load(Ordering::Acquire) {
             if Instant::now() >= next_sbx_probe {
                 next_sbx_probe = Instant::now() + self.stock_sbx_probe_interval;
+                if !self.lifecycle.endpoint_alive() {
+                    if !endpoint_lost_logged {
+                        eprintln!(
+                            "marshd: control socket {} was removed externally; stopping once active work ends",
+                            self.lifecycle.paths.socket.display()
+                        );
+                        endpoint_lost_logged = true;
+                    }
+                    if active_connections.load(Ordering::Acquire) == 0
+                        && self.store.can_exit_unasked()
+                    {
+                        self.shutdown_requested.store(true, Ordering::Release);
+                        break;
+                    }
+                } else if Instant::now() >= next_endpoint_touch {
+                    next_endpoint_touch = Instant::now() + ENDPOINT_TOUCH_INTERVAL;
+                    self.lifecycle.touch_endpoint();
+                }
                 // An accepted connection may not hold its admission yet.
                 if active_connections.load(Ordering::Acquire) == 0
                     && self.exit_for_removed_stock_sbx()
@@ -8827,9 +9001,24 @@ impl Client {
 
     /// Connect to a live exact-home daemon without starting one. A cleanly
     /// absent or conclusively stale endpoint returns `None`; partial or unsafe
-    /// endpoint state fails closed.
+    /// endpoint state fails closed. Also discovers an older release's daemon
+    /// still listening under the legacy `/tmp/marsh-<uid>` endpoint so upgrades
+    /// hand over cleanly.
     pub fn connect_if_running(home: &Path) -> Result<Option<Self>, DaemonError> {
-        let paths = EndpointPaths::for_home(home)?;
+        let primary = EndpointPaths::for_home(home)?;
+        if let Some(client) = Self::connect_if_running_at(&primary)? {
+            return Ok(Some(client));
+        }
+        let legacy = EndpointPaths::legacy_for_home(home)?;
+        if legacy != primary
+            && let Some(client) = Self::connect_if_running_at(&legacy)?
+        {
+            return Ok(Some(client));
+        }
+        Ok(None)
+    }
+
+    fn connect_if_running_at(paths: &EndpointPaths) -> Result<Option<Self>, DaemonError> {
         if !paths.runtime_directory.exists() {
             return Ok(None);
         }
@@ -8847,8 +9036,8 @@ impl Client {
                 paths.runtime_directory.clone(),
             ));
         }
-        match reclaim_stale_endpoint(&paths)? {
-            ReclaimOutcome::Live => Self::connect(home).map(Some),
+        match reclaim_stale_endpoint(paths)? {
+            ReclaimOutcome::Live => Self::connect_paths(paths.clone()).map(Some),
             ReclaimOutcome::Reclaimed => Ok(None),
             ReclaimOutcome::Absent => Err(DaemonError::EndpointInconsistent(
                 paths.runtime_directory.clone(),
@@ -8857,7 +9046,21 @@ impl Client {
     }
 
     pub fn connect(home: &Path) -> Result<Self, DaemonError> {
-        let paths = EndpointPaths::for_home(home)?;
+        let primary = EndpointPaths::for_home(home)?;
+        match Self::connect_paths(primary.clone()) {
+            Ok(client) => Ok(client),
+            Err(error) if !primary.token.exists() => {
+                let legacy = EndpointPaths::legacy_for_home(home)?;
+                if legacy != primary && legacy.token.exists() {
+                    return Self::connect_paths(legacy);
+                }
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn connect_paths(paths: EndpointPaths) -> Result<Self, DaemonError> {
         verify_secret(&paths.token)?;
         let token = read_secret(&paths.token)?;
         Ok(Self { paths, token })
@@ -8952,55 +9155,68 @@ impl Client {
         paths: &EndpointPaths,
         expected_build_identity: &str,
     ) -> Result<Option<Self>, DaemonError> {
-        if let Ok(client) = Self::connect(home)
-            && let Ok(PublicReply::Pong {
-                daemon_id,
-                build_identity,
-                update_identity,
-                version,
-                ..
-            }) = client.request(PublicRequest::Ping)
-        {
-            if build_identity.as_deref() == Some(expected_build_identity) {
-                return Ok(Some(client));
-            }
-            // Never a downgrade by itself: a client of an older marsh uses
-            // a newer daemon (whose status says so); `marsh restart` replaces it.
-            if version
-                .as_deref()
-                .and_then(|version| upgrade::older(env!("CARGO_PKG_VERSION"), version))
-                == Some(true)
+        let candidates = {
+            let mut list = vec![paths.clone()];
+            if let Ok(legacy) = EndpointPaths::legacy_for_home(home)
+                && legacy != *paths
             {
-                return Ok(Some(client));
+                list.push(legacy);
             }
-            // It restarts on this build once idle: never stop running work
-            // for that; use it until then.
-            if update_identity.as_deref() == Some(expected_build_identity) {
-                match client.shutdown_resident_after_probe() {
-                    Ok(()) => {}
-                    Err(DaemonError::Remote(message)) if message.starts_with(BUSY_BLOCKED) => {
-                        return Ok(Some(client));
-                    }
-                    Err(error) => return Err(error),
+            list
+        };
+        for candidate in candidates {
+            if let Ok(client) = Self::connect_paths(candidate.clone())
+                && let Ok(PublicReply::Pong {
+                    daemon_id,
+                    build_identity,
+                    update_identity,
+                    version,
+                    ..
+                }) = client.request(PublicRequest::Ping)
+            {
+                if candidate == *paths && build_identity.as_deref() == Some(expected_build_identity)
+                {
+                    return Ok(Some(client));
                 }
-                wait_for_owner_release(paths)?;
+                // Never a downgrade by itself: a client of an older marsh uses
+                // a newer daemon (whose status says so); `marsh restart` replaces it.
+                if version
+                    .as_deref()
+                    .and_then(|version| upgrade::older(env!("CARGO_PKG_VERSION"), version))
+                    == Some(true)
+                {
+                    return Ok(Some(client));
+                }
+                // It restarts on this build once idle: never stop running work
+                // for that; use it until then.
+                if update_identity.as_deref() == Some(expected_build_identity) {
+                    match client.shutdown_resident_after_probe() {
+                        Ok(()) => {}
+                        Err(DaemonError::Remote(message)) if message.starts_with(BUSY_BLOCKED) => {
+                            return Ok(Some(client));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    wait_for_owner_release(&candidate)?;
+                    return Ok(None);
+                }
+                if build_identity.is_some() {
+                    client
+                        .shutdown_resident_after_probe()
+                        .map_err(|error| match error {
+                            DaemonError::Remote(message) if message == BUSY_LIFECYCLE_MESSAGE => {
+                                DaemonError::Remote(client.busy_advice(&message))
+                            }
+                            other => other,
+                        })?;
+                } else {
+                    let owner = verified_legacy_owner(&client, &candidate, &daemon_id)?;
+                    rustix::process::kill_process(owner, rustix::process::Signal::TERM)
+                        .map_err(|error| DaemonError::Io(error.into()))?;
+                }
+                wait_for_owner_release(&candidate)?;
                 return Ok(None);
             }
-            if build_identity.is_some() {
-                client
-                    .shutdown_resident_after_probe()
-                    .map_err(|error| match error {
-                        DaemonError::Remote(message) if message == BUSY_LIFECYCLE_MESSAGE => {
-                            DaemonError::Remote(client.busy_advice(&message))
-                        }
-                        other => other,
-                    })?;
-            } else {
-                let owner = verified_legacy_owner(&client, paths, &daemon_id)?;
-                rustix::process::kill_process(owner, rustix::process::Signal::TERM)
-                    .map_err(|error| DaemonError::Io(error.into()))?;
-            }
-            wait_for_owner_release(paths)?;
         }
         Ok(None)
     }
