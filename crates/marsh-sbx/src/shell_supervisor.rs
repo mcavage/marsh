@@ -77,6 +77,43 @@ pub enum ControlOp {
     Cleanup,
 }
 
+/// A VM-level mount change the root supervisor performs in the VM's shared
+/// mount namespace. Paths are raw bytes, like [`StartSpec`].
+///
+/// `flat` is the sbx mount of one shell grant (`/run/marsh/grants/shell/<64
+/// lowercase hex>`); `natural` is the absolute path the grant must appear at.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum MountOp {
+    /// Bind `flat` at `natural`, idempotently, creating missing directories.
+    /// A stale bind of another still-mounted flat mount at `natural` is
+    /// replaced.
+    Bind {
+        flat: Vec<u8>,
+        natural: Vec<u8>,
+        read_only: bool,
+    },
+    /// Detach every bind of `flat`, found by mount identity wherever it now
+    /// is; `natural` is only validated and named in messages. None bound is
+    /// success.
+    Unbind { flat: Vec<u8>, natural: Vec<u8> },
+}
+
+/// What a [`MountOp`] did, by effect on the VM's mount table.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum MountOutcome {
+    /// The requested state holds: bound (or already bound), or not bound.
+    Done,
+    /// Refused, and the supervisor proved the grant is not bound at its natural
+    /// path: a bind of the grant that could not be made read-only as asked
+    /// (new, or left read-write by an interrupted run) was detached again. (It
+    /// may also have removed a stale bind that nothing tracks.)
+    Refused(String),
+    /// A mount may have changed and the supervisor could not undo or verify it.
+    Uncertain(String),
+}
+
 /// Host to supervisor.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -111,6 +148,12 @@ pub enum Down {
     /// The host retains nothing more for this attempt.
     Release {
         attempt: u64,
+    },
+    /// A VM-level mount change, not tied to any attempt. Answered by
+    /// [`Up::MountDone`] with the same `seq`.
+    Mount {
+        seq: u64,
+        op: MountOp,
     },
 }
 
@@ -162,17 +205,16 @@ pub enum Up {
         seq: u64,
         error: Option<String>,
     },
+    /// The answer to [`Down::Mount`].
+    MountDone {
+        seq: u64,
+        outcome: MountOutcome,
+    },
 }
 
-/// Writes one frame: big-endian header length, JSON header, payload length, payload.
-///
-/// # Errors
-/// Returns I/O errors or an oversized frame.
-pub fn write_frame<T: Serialize>(
-    writer: &mut impl Write,
-    header: &T,
-    payload: &[u8],
-) -> io::Result<()> {
+/// Builds one frame: big-endian header length, JSON header, payload length,
+/// payload. Nothing is written; an error here means no byte was sent.
+fn encode_frame<T: Serialize>(header: &T, payload: &[u8]) -> io::Result<Vec<u8>> {
     let header = serde_json::to_vec(header).map_err(io::Error::other)?;
     if header.len() > MAX_HEADER || payload.len() > CHUNK {
         return Err(io::Error::new(
@@ -193,7 +235,19 @@ pub fn write_frame<T: Serialize>(
             .to_be_bytes(),
     );
     frame.extend_from_slice(payload);
-    writer.write_all(&frame)?;
+    Ok(frame)
+}
+
+/// Writes one frame: big-endian header length, JSON header, payload length, payload.
+///
+/// # Errors
+/// Returns I/O errors or an oversized frame.
+pub fn write_frame<T: Serialize>(
+    writer: &mut impl Write,
+    header: &T,
+    payload: &[u8],
+) -> io::Result<()> {
+    writer.write_all(&encode_frame(header, payload)?)?;
     writer.flush()
 }
 
@@ -242,6 +296,13 @@ fn lost() -> io::Error {
     )
 }
 
+/// A frame that could not be sent.
+struct SendFailure {
+    error: io::Error,
+    /// No byte of the frame reached the transport.
+    unwritten: bool,
+}
+
 #[derive(Default)]
 struct AttemptState {
     output: [VecDeque<Vec<u8>>; 2],
@@ -279,6 +340,8 @@ pub struct Supervisor {
     next_seq: AtomicU64,
     next_nonce: AtomicU64,
     pongs: Mutex<BTreeMap<u64, mpsc::SyncSender<u64>>>,
+    /// Mount requests waiting for their `MountDone`, by `seq`.
+    mounts: Mutex<BTreeMap<u64, mpsc::SyncSender<MountOutcome>>>,
     alive: AtomicBool,
     last_frame: Mutex<Instant>,
     process: Mutex<Option<Box<dyn AttachedProcess>>>,
@@ -310,6 +373,7 @@ impl Supervisor {
             next_seq: AtomicU64::new(1),
             next_nonce: AtomicU64::new(1),
             pongs: Mutex::new(BTreeMap::new()),
+            mounts: Mutex::new(BTreeMap::new()),
             alive: AtomicBool::new(true),
             last_frame: Mutex::new(Instant::now()),
             process: Mutex::new(Some(process)),
@@ -417,6 +481,41 @@ impl Supervisor {
         }
     }
 
+    /// Asks the supervisor to change the VM's mount table and waits for the
+    /// outcome. Not tied to any attempt: it needs only a live transport.
+    ///
+    /// # Errors
+    /// [`io::ErrorKind::NotConnected`] means the request was certainly never
+    /// written (the transport was already lost, or the frame could not be
+    /// built): nothing changed. Any other error means it may have been
+    /// written, or answered unseen, so the supervisor may still apply it and
+    /// the caller must treat the effect as uncertain.
+    pub fn mount(&self, op: MountOp, timeout: Duration) -> io::Result<MountOutcome> {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let (send, receive) = mpsc::sync_channel(1);
+        lock(&self.mounts).insert(seq, send);
+        let result = self
+            .try_send(&Down::Mount { seq, op }, &[])
+            .map_err(|failure| {
+                if failure.unwritten {
+                    io::Error::new(io::ErrorKind::NotConnected, failure.error.to_string())
+                } else {
+                    failure.error
+                }
+            })
+            .and_then(|()| {
+                receive.recv_timeout(timeout).map_err(|error| match error {
+                    mpsc::RecvTimeoutError::Timeout => io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "shell supervisor mount was not acknowledged",
+                    ),
+                    mpsc::RecvTimeoutError::Disconnected => lost(),
+                })
+            });
+        lock(&self.mounts).remove(&seq);
+        result
+    }
+
     /// Stops the transport. Unreleased attempts become uncertain.
     pub fn shutdown(&self) -> Option<Box<dyn AttachedProcess>> {
         self.lose();
@@ -429,17 +528,39 @@ impl Supervisor {
             attempt.update(|state| state.lost = true);
         }
         lock(&self.pongs).clear();
+        lock(&self.mounts).clear();
     }
 
     fn send(&self, header: &Down, payload: &[u8]) -> io::Result<()> {
+        self.try_send(header, payload)
+            .map_err(|failure| failure.error)
+    }
+
+    /// [`Self::send`] that says whether the failure happened before any byte
+    /// reached the transport.
+    fn try_send(&self, header: &Down, payload: &[u8]) -> Result<(), SendFailure> {
         if !self.alive.load(Ordering::Acquire) {
-            return Err(lost());
+            return Err(SendFailure {
+                error: lost(),
+                unwritten: true,
+            });
         }
-        let result = write_frame(&mut *lock(&self.writer), header, payload);
-        if result.is_err() {
+        let frame = encode_frame(header, payload).map_err(|error| SendFailure {
+            error,
+            unwritten: true,
+        })?;
+        let result = {
+            let mut writer = lock(&self.writer);
+            writer.write_all(&frame).and_then(|()| writer.flush())
+        };
+        result.map_err(|error| {
             self.lose();
-        }
-        result
+            // Part of the frame may have gone out.
+            SendFailure {
+                error,
+                unwritten: false,
+            }
+        })
     }
 
     fn read_loop(&self, stdout: &mut dyn Read) {
@@ -457,6 +578,12 @@ impl Supervisor {
                 }
                 continue;
             }
+            if let Up::MountDone { seq, outcome } = frame {
+                if let Some(send) = lock(&self.mounts).remove(&seq) {
+                    let _ = send.try_send(outcome);
+                }
+                continue;
+            }
             let attempt = match &frame {
                 Up::Started { attempt }
                 | Up::StartFailed { attempt, .. }
@@ -467,7 +594,7 @@ impl Supervisor {
                 | Up::Exited { attempt, .. }
                 | Up::Cleaned { attempt, .. }
                 | Up::Done { attempt, .. } => *attempt,
-                Up::Ready { .. } | Up::Pong { .. } => return,
+                Up::Ready { .. } | Up::Pong { .. } | Up::MountDone { .. } => return,
             };
             if let Up::Output { stream, .. } | Up::OutputEof { stream, .. } = &frame
                 && !matches!(*stream, STDOUT | STDERR)
@@ -502,7 +629,7 @@ impl Supervisor {
                         state.done.insert(seq, error);
                     }
                 }
-                Up::Ready { .. } | Up::Pong { .. } => {}
+                Up::Ready { .. } | Up::Pong { .. } | Up::MountDone { .. } => {}
             });
             if violated {
                 return;
@@ -921,9 +1048,8 @@ mod tests {
         }
     }
 
-    /// A supervisor transport whose guest end the test drives, with one
-    /// child attempt started.
-    fn started() -> (Arc<Supervisor>, UnixStream, Attachment, u64) {
+    /// A handshaken supervisor transport whose guest end the test drives.
+    fn connected() -> (Arc<Supervisor>, UnixStream) {
         let (host, mut guest) = UnixStream::pair().unwrap();
         let mut reader = guest.try_clone().unwrap();
         let answer = thread::spawn(move || {
@@ -945,7 +1071,13 @@ mod tests {
             Duration::from_secs(30),
         )
         .unwrap();
-        let mut guest = answer.join().unwrap();
+        (supervisor, answer.join().unwrap())
+    }
+
+    /// A supervisor transport whose guest end the test drives, with one
+    /// child attempt started.
+    fn started() -> (Arc<Supervisor>, UnixStream, Attachment, u64) {
+        let (supervisor, mut guest) = connected();
         let child = supervisor
             .spawn(StartSpec {
                 kind: StartKind::Child { uid: 1, gid: 1 },
@@ -1066,5 +1198,102 @@ mod tests {
         assert_eq!(kept, 0);
         drop(attempts);
         drop(child);
+    }
+
+    fn bind_op() -> MountOp {
+        MountOp::Bind {
+            flat: b"/run/marsh/grants/shell/flat".to_vec(),
+            natural: b"/Users/alice/proj".to_vec(),
+            read_only: true,
+        }
+    }
+
+    #[test]
+    fn a_mount_request_is_answered_by_its_own_seq() {
+        let (supervisor, mut guest) = connected();
+        let asking = Arc::clone(&supervisor);
+        let asked = thread::spawn(move || asking.mount(bind_op(), Duration::from_secs(30)));
+        let (Down::Mount { seq, op }, _) = read_frame(&mut guest).unwrap() else {
+            panic!("no mount request")
+        };
+        assert_eq!(op, bind_op());
+        // A reply nobody asked for is dropped; only the request's own seq wakes it.
+        let stray = Up::MountDone {
+            seq: seq + 1_000,
+            outcome: MountOutcome::Done,
+        };
+        write_frame(&mut guest, &stray, &[]).unwrap();
+        let reply = Up::MountDone {
+            seq,
+            outcome: MountOutcome::Refused("not a mount root".into()),
+        };
+        write_frame(&mut guest, &reply, &[]).unwrap();
+        assert_eq!(
+            asked.join().unwrap().unwrap(),
+            MountOutcome::Refused("not a mount root".into())
+        );
+        assert!(lock(&supervisor.mounts).is_empty(), "the waiter is removed");
+        assert!(supervisor.alive(), "a mount reply is within the protocol");
+    }
+
+    #[test]
+    fn a_lost_transport_fails_a_pending_mount() {
+        let (supervisor, mut guest) = connected();
+        let asking = Arc::clone(&supervisor);
+        let asked = thread::spawn(move || asking.mount(bind_op(), Duration::from_secs(30)));
+        let (Down::Mount { .. }, _) = read_frame(&mut guest).unwrap() else {
+            panic!("no mount request")
+        };
+        drop(guest);
+        assert!(
+            asked.join().unwrap().is_err(),
+            "an unanswered mount on a lost transport is an error, never a guess"
+        );
+        lost_within(&supervisor);
+        assert_eq!(
+            supervisor
+                .mount(bind_op(), Duration::from_secs(30))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotConnected,
+            "no mount goes out on a lost transport, and that is certain"
+        );
+        assert!(lock(&supervisor.mounts).is_empty());
+    }
+
+    #[test]
+    fn a_request_that_cannot_be_framed_is_certainly_never_written() {
+        let (supervisor, mut guest) = connected();
+        let oversized = MountOp::Unbind {
+            flat: vec![b'f'; MAX_HEADER],
+            natural: b"/p".to_vec(),
+        };
+        let error = supervisor
+            .mount(oversized, Duration::from_secs(30))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+        assert!(supervisor.alive(), "the transport is untouched");
+        // The next request is the first frame the guest sees.
+        let asking = Arc::clone(&supervisor);
+        let asked = thread::spawn(move || asking.mount(bind_op(), Duration::from_secs(30)));
+        let (Down::Mount { seq, .. }, _) = read_frame(&mut guest).unwrap() else {
+            panic!("no mount request")
+        };
+        let reply = Up::MountDone {
+            seq,
+            outcome: MountOutcome::Done,
+        };
+        write_frame(&mut guest, &reply, &[]).unwrap();
+        assert_eq!(asked.join().unwrap().unwrap(), MountOutcome::Done);
+    }
+
+    #[test]
+    fn an_unanswered_mount_times_out_as_an_error() {
+        let (supervisor, _guest) = connected();
+        let error = supervisor
+            .mount(bind_op(), Duration::from_millis(50))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(lock(&supervisor.mounts).is_empty());
     }
 }

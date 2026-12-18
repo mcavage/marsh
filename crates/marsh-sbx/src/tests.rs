@@ -25,7 +25,7 @@ mod stock_cli;
 mod stock_model;
 mod vm_ownership_rules;
 
-use stock_model::{Fault, StockModel, WAIT_LIMIT, failure};
+use stock_model::{Fault, MountFault, StockModel, WAIT_LIMIT, failure};
 
 /// The stock model with every guest `exec` failing before the guest command
 /// runs, as when stock SBX cannot start the VM.
