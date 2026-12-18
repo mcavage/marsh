@@ -46,7 +46,7 @@ RUN case "$TARGETARCH" in \
 # ACP mode (`--acp`, the Kit's acp@1 adapter): the official
 # codex-acp adapter, pinned by package-lock.json, with the Codex build it
 # depends on kept inside its own node_modules (never on PATH).
-FROM dhi.io/node:26-debian13-dev@sha256:8d594a5d463e4b4da98cb90dc34c552d5b388441d9c5e96c69740ecf093a40b6 AS npm
+FROM dhi.io/node:26-debian13-dev@sha256:aa699e59d535e9875c123db50d183f4437f2ef547e7f998e6e3f0d14910db8a9 AS npm
 WORKDIR /opt/marsh/codex-acp
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
