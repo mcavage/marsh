@@ -151,6 +151,10 @@ pub struct StockDaemonBackend {
     sbxenv: std::sync::RwLock<sbxenv::Live>,
     sbxenv_reload: Mutex<()>,
     sbxenv_sweep: Mutex<sbxenv::Sweep>,
+    /// Cache of whether an `sbxenv` mixin reference already declares the
+    /// `sbx-login` credential (so marsh skips its built-in Docker Inference
+    /// mixin to avoid stock SBX's one-owner-per-credential conflict).
+    mixin_sbx_login_cache: Mutex<BTreeMap<String, bool>>,
     /// Per Kit or shell VM: the environment servers loaded into it, with a
     /// digest of each definition.
     configured_mcp_vms: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
@@ -507,6 +511,7 @@ impl StockDaemonBackend {
             sbxenv: std::sync::RwLock::new(sbxenv::Live::default()),
             sbxenv_reload: Mutex::new(()),
             sbxenv_sweep: Mutex::new(sbxenv::Sweep::default()),
+            mixin_sbx_login_cache: Mutex::new(BTreeMap::new()),
             configured_mcp_vms: Mutex::new(BTreeMap::new()),
             quarantine_recovery: Mutex::new(BTreeMap::new()),
             running_installs: Mutex::new(BTreeMap::new()),
@@ -1015,6 +1020,142 @@ impl StockDaemonBackend {
         self.kit_spec_for_workload_named(workload, name)
     }
 
+    /// The built-in pure-YAML Docker Inference mixin (`inference.docker.com:443`
+    /// and optional `sbx-login` credential -> `DOCKER_INFERENCE_TOKEN`), written
+    /// once under `control_home/mixins/docker-inference/`.
+    pub(crate) fn docker_inference_mixin(&self) -> Result<PathBuf, DaemonError> {
+        const DOCKER_INFERENCE_MIXIN: &str = r#"# syntax=docker/sandbox-kit:3@sha256:11bb68806aef6a68d45c10c0c3b3dc86c2f794a296b5a933661d9dadf760b753
+schemaVersion: "3"
+kind: mixin
+displayName: Docker Inference
+description: Allows access to Docker Inference (inference.docker.com) using the user's sbx login
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - inference.docker.com:443
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Docker Inference (open-weight models via your sbx login)
+    config:
+      service: sbx-login
+      phase: runtime
+      apiKey:
+        name: DOCKER_INFERENCE_TOKEN
+        proxyManaged: true
+        inject:
+          - {domain: inference.docker.com, header: Authorization, format: "Bearer %s"}
+"#;
+        let dir = self
+            .config
+            .control_home
+            .join("mixins")
+            .join("docker-inference");
+        fs::create_dir_all(&dir)?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        let file = dir.join("kit.yaml");
+        if fs::read_to_string(&file).ok().as_deref() != Some(DOCKER_INFERENCE_MIXIN) {
+            fs::write(&file, DOCKER_INFERENCE_MIXIN)?;
+        }
+        Ok(dir.canonicalize()?)
+    }
+
+    /// Whether any mixin in `mixins` already declares `credential@1` for
+    /// `sbx-login` (e.g. Docker's internal `gateway-mixin` or `docker/inference`).
+    /// Fails safe (`true`) if an explicit `sbxenv` mixin cannot be inspected,
+    /// so marsh never breaks a user's configured mixin with a duplicate-owner
+    /// merge error.
+    pub(crate) fn mixins_declare_sbx_login(&self, mixins: &[marsh_sbx::KitMixin]) -> bool {
+        for mixin in mixins {
+            if let Some(owned) = self
+                .mixin_sbx_login_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&mixin.source)
+                .copied()
+            {
+                if owned {
+                    return true;
+                }
+                continue;
+            }
+            match self
+                .sbx
+                .mixin_declares_credential_service(&mixin.source, "sbx-login")
+            {
+                Some(owned) => {
+                    self.mixin_sbx_login_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(mixin.source.clone(), owned);
+                    if owned {
+                        return true;
+                    }
+                }
+                None => return true,
+            }
+        }
+        false
+    }
+
+    /// Effective mixins for a Kit VM: the user's `sbxenv` mixins, plus marsh's
+    /// built-in Docker Inference mixin when the Kit declares
+    /// `org.marsh/docker-inference@1` and no `sbxenv` mixin already owns
+    /// `sbx-login`.
+    pub(crate) fn effective_mixins_for_workload(
+        &self,
+        workload: &NativeKitRef,
+    ) -> Result<Vec<marsh_sbx::KitMixin>, DaemonError> {
+        let mut mixins = self.environment_for_workload(workload.identity()).kits;
+        let wants_inference = self
+            .kit_agent_for(workload)
+            .is_ok_and(|agent| agent.docker_inference);
+        if wants_inference && !self.mixins_declare_sbx_login(&mixins) {
+            let source = self
+                .docker_inference_mixin()?
+                .to_string_lossy()
+                .into_owned();
+            mixins.push(marsh_sbx::KitMixin {
+                source,
+                args: BTreeMap::new(),
+            });
+        }
+        Ok(mixins)
+    }
+
+    /// Non-blocking effective mixins for `watch_sbxenv_pass` (never fetches an
+    /// uncached registry descriptor).
+    pub(crate) fn effective_mixins_for_workload_identity(
+        &self,
+        workload_identity: &str,
+    ) -> Vec<marsh_sbx::KitMixin> {
+        let mut mixins = self.environment_for_workload(workload_identity).kits;
+        let wants_inference = self.command_names().into_iter().any(|name| {
+            self.registered_kit(&name)
+                .ok()
+                .filter(|kit| {
+                    workload_identity == kit.workload.identity()
+                        || workload_identity
+                            .strip_prefix(kit.workload.identity())
+                            .is_some_and(|rest| rest.starts_with('@'))
+                })
+                .and_then(|kit| kit.workload.capture_generation_memoized().ok())
+                .and_then(|exact| self.status_kit_agent(&exact))
+                .is_some_and(|agent| agent.docker_inference)
+        });
+        if wants_inference
+            && !self.mixins_declare_sbx_login(&mixins)
+            && let Ok(path) = self.docker_inference_mixin()
+        {
+            mixins.push(marsh_sbx::KitMixin {
+                source: path.to_string_lossy().into_owned(),
+                args: BTreeMap::new(),
+            });
+        }
+        mixins
+    }
+
     /// The spec of `workload`'s VM under a given name, never assigning one.
     fn kit_spec_for_workload_named(
         &self,
@@ -1030,7 +1171,20 @@ impl StockDaemonBackend {
         fs::create_dir_all(&lifecycle_workspace)?;
         fs::set_permissions(&lifecycle_workspace, fs::Permissions::from_mode(0o700))?;
         selected_home_identity(&lifecycle_workspace).map_err(backend_error)?;
-        let mixins = self.environment_for_workload(workload.identity()).kits;
+        let mut mixins = self.environment_for_workload(workload.identity()).kits;
+        let wants_inference = self
+            .agent_reads
+            .known(&self.config.control_home, &workload, false)
+            .is_some_and(|(agent, _)| agent.docker_inference);
+        if wants_inference && !self.mixins_declare_sbx_login(&mixins) {
+            mixins.push(marsh_sbx::KitMixin {
+                source: self
+                    .docker_inference_mixin()?
+                    .to_string_lossy()
+                    .into_owned(),
+                args: BTreeMap::new(),
+            });
+        }
         Ok(KitVmSpec {
             name,
             worker_binary: self.config.worker_binary.clone(),
@@ -1353,6 +1507,12 @@ impl StockDaemonBackend {
         observed_validation: u64,
     ) -> Result<ReadyKitVm, DaemonError> {
         let key = key.to_owned();
+        let mut resolved_spec = spec.clone();
+        if ephemeral.is_none() {
+            resolved_spec.mixins =
+                self.effective_mixins_for_workload(&resolved_spec.workload_kit)?;
+        }
+        let spec = &resolved_spec;
         let cached = self
             .ready_kits
             .lock()
@@ -2040,13 +2200,30 @@ impl DaemonBackend for StockDaemonBackend {
                 let agent = exact
                     .as_ref()
                     .and_then(|exact| self.status_kit_agent(exact));
+                let mut services = agent
+                    .as_ref()
+                    .map_or_default(|agent| agent.services.clone());
+                let mut reaches = agent.as_ref().map_or_default(|agent| agent.reaches.clone());
+                if agent.as_ref().is_some_and(|agent| agent.docker_inference)
+                    && !self.mixins_declare_sbx_login(&self.environment(&name).kits)
+                {
+                    let svc = marsh_daemon::peer_review::DOCKER_INFERENCE_SERVICE.to_owned();
+                    if !services.contains(&svc) {
+                        services.push(svc.clone());
+                        services.sort();
+                    }
+                    let hosts = reaches.entry(svc).or_default();
+                    let host = marsh_daemon::peer_review::DOCKER_INFERENCE_HOST.to_owned();
+                    if !hosts.contains(&host) {
+                        hosts.push(host);
+                        hosts.sort();
+                    }
+                }
                 Some(marsh_daemon::CommandStatus {
                     reference: kit.workload.identity().to_owned(),
                     acp: agent.as_ref().map(|agent| agent.acp.is_some()),
-                    services: agent
-                        .as_ref()
-                        .map_or_default(|agent| agent.services.clone()),
-                    reaches: agent.as_ref().map_or_default(|agent| agent.reaches.clone()),
+                    services,
+                    reaches,
                     sessions: agent.and_then(|agent| agent.sessions),
                     descriptor: exact
                         .as_ref()

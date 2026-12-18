@@ -1983,6 +1983,45 @@ impl StockSbx {
             .map_err(SbxError::KitResolution)
     }
 
+    /// Whether a mixin Kit reference declares a credential for `service`
+    /// (`sbx kit inspect --format json`). Returns `None` if inspection fails or
+    /// its JSON cannot be read, so callers can fail safe and skip attaching a
+    /// potentially conflicting credential mixin.
+    #[must_use]
+    pub fn mixin_declares_credential_service(
+        &self,
+        mixin_source: &str,
+        service: &str,
+    ) -> Option<bool> {
+        let reference = if mixin_source.starts_with('/')
+            || mixin_source.starts_with("./")
+            || mixin_source.starts_with("../")
+            || mixin_source.contains("://")
+        {
+            OsString::from(mixin_source)
+        } else {
+            registry_kit_reference(mixin_source)
+        };
+        let output = self
+            .run_bounded_os(
+                "inspect mixin Kit",
+                Duration::from_secs(15),
+                [
+                    OsString::from("kit"),
+                    OsString::from("inspect"),
+                    reference,
+                    OsString::from("--format"),
+                    OsString::from("json"),
+                ],
+            )
+            .ok()?;
+        if !output.succeeded() {
+            return None;
+        }
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+        Some(kit_inspect_declares_service(&doc, service))
+    }
+
     /// Reads the marsh Kit contract an image declares in its
     /// [`KIT_CONTRACT_LABEL`] label, from the registry with Docker Buildx (the
     /// host's Docker sign-in applies). `None` means the image declares none.
@@ -6288,7 +6327,7 @@ impl StockSbx {
             let outer_manifest = Self::public_image_digest(&existing)?;
             self.wait_for_docker(&spec.name)?;
             if let Ok(image_id) = self.inspect_nested_image(&spec.name, &local_tag)
-                && image_id == outer_manifest
+                && (!spec.mixins.is_empty() || image_id == outer_manifest)
             {
                 let ready = ReadyKitVm {
                     name: spec.name.clone(),
@@ -6390,12 +6429,20 @@ impl StockSbx {
     ) -> Result<ReadyKitVm, ColdLocalFailure> {
         let (outer_manifest, build) =
             self.create_and_build_local(spec, source, &fingerprint, lifecycle_grant, rebuild)?;
-        let host_build_mismatch = build.manifest_digest != outer_manifest;
+        // When mixins are composed onto the outer Kit VM, stock SBX builds a
+        // composed VM image (base Kit + mixin layers) whose digest differs
+        // from the base Kit's un-mixed job image loaded into the VM's Docker.
+        let expected_nested = if spec.mixins.is_empty() {
+            &outer_manifest
+        } else {
+            &build.manifest_digest
+        };
+        let host_build_mismatch = spec.mixins.is_empty() && build.manifest_digest != outer_manifest;
         let prepared = (|| -> Result<OciImage, SbxError> {
             if build.source_fingerprint != local_source_fingerprint(source)? {
                 return Err(SbxError::SourceChanged(source.to_owned()));
             }
-            if build.manifest_digest != outer_manifest {
+            if host_build_mismatch {
                 return Err(SbxError::LocalKitDigestMismatch(format!(
                     "host build {}, Kit VM image_digest {}",
                     build.manifest_digest.as_str(),
@@ -6404,10 +6451,10 @@ impl StockSbx {
             }
             self.load_nested_archive(&spec.name, &build.docker_archive)?;
             let image_id = self.inspect_nested_image(&spec.name, &build.local_tag)?;
-            if image_id != outer_manifest {
+            if image_id != *expected_nested {
                 return Err(SbxError::LocalKitDigestMismatch(format!(
-                    "Kit VM image_digest {}, image loaded in the VM {}",
-                    outer_manifest.as_str(),
+                    "expected nested image {}, image loaded in the VM {}",
+                    expected_nested.as_str(),
                     image_id.as_str()
                 )));
             }
@@ -9630,6 +9677,37 @@ fn resolved_kit_image(stdout: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether `sbx kit inspect --format json` (or a raw v3 descriptor) declares a
+/// credential for `service`.
+fn kit_inspect_declares_service(doc: &serde_json::Value, service: &str) -> bool {
+    let in_credentials = doc
+        .get("credentials")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry
+                    .get("service")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(service))
+            })
+        });
+    let in_capabilities = doc
+        .get("capabilities")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry.get("type").and_then(serde_json::Value::as_str)
+                    == Some("com.docker.sandbox/credential@1")
+                    && entry
+                        .get("config")
+                        .and_then(|cfg| cfg.get("service"))
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|name| name.eq_ignore_ascii_case(service))
+            })
+        });
+    in_credentials || in_capabilities
+}
+
 /// The contract label from `docker buildx imagetools inspect --format
 /// '{{json .Image}}'`: one image configuration, or a map of them by platform
 /// for an index (marsh Kits run on linux/arm64).
@@ -10235,6 +10313,53 @@ mod kit_resolution_tests {
             version(manifest(
                 r#""org.opencontainers.image.version":"1 2; rm""#.into()
             )),
+            None
+        );
+    }
+
+    #[test]
+    fn mixin_credential_service_inspection_reads_sbx_kit_inspect_json() {
+        let (sbx, runner) = stock(
+            r#"{"credentials":[{"service":"sbx-login","name":"DOCKER_TOKEN","proxyManaged":true}]}"#
+                .into(),
+        );
+        assert_eq!(
+            sbx.mixin_declares_credential_service(
+                "docker.io/docker/marsh-pix-docker-internal:gateway-mixin",
+                "sbx-login",
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            runner.calls.lock().unwrap()[0],
+            [
+                "sbx",
+                "kit",
+                "inspect",
+                "oci://docker.io/docker/marsh-pix-docker-internal:gateway-mixin",
+                "--format",
+                "json",
+            ]
+        );
+
+        let (sbx, _) = stock(
+            r#"{"capabilities":[{"type":"com.docker.sandbox/credential@1","config":{"service":"SBX-LOGIN"}}]}"#
+                .into(),
+        );
+        assert_eq!(
+            sbx.mixin_declares_credential_service("docker.io/example/mixin:v1", "sbx-login"),
+            Some(true)
+        );
+
+        let (sbx, _) = stock(r#"{"credentials":[{"service":"anthropic"}]}"#.into());
+        assert_eq!(
+            sbx.mixin_declares_credential_service("docker.io/example/other:v1", "sbx-login"),
+            Some(false)
+        );
+
+        let (sbx, _) = stock("not json".into());
+        assert_eq!(
+            sbx.mixin_declares_credential_service("docker.io/example/broken:v1", "sbx-login"),
             None
         );
     }

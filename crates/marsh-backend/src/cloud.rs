@@ -1992,11 +1992,19 @@ impl StockDaemonBackend {
         cpus: u32,
         ttl: Duration,
     ) -> Result<CloudImageSpec, DaemonError> {
+        let mut mixins = vec![self.workspace_mixin()?];
+        if let Ok(native) = marsh_sbx::NativeKitRef::immutable_oci(binding.kit.as_str())
+            && self
+                .kit_agent_for(&native)
+                .is_ok_and(|agent| agent.docker_inference)
+        {
+            mixins.push(self.docker_inference_mixin()?);
+        }
         Ok(CloudImageSpec {
             image: binding.kit.clone(),
             kit: Some(marsh_sbx::cloud::CloudKit {
                 name: name.to_owned(),
-                mixins: vec![self.workspace_mixin()?],
+                mixins,
                 env: vec![("MARSH_CLOUD_ROOT".into(), root.to_owned())],
             }),
             cpus,

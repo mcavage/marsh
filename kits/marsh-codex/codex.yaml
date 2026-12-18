@@ -47,7 +47,6 @@ capabilities:
           - auth.openai.com:443
           - chatgpt.com:443
           - files.openai.com:443
-          - inference.docker.com:443
           - registry.npmjs.org:443
           - releases.openai.com:443
           - api.github.com:443
@@ -85,17 +84,8 @@ capabilities:
           accessToken: oai-oat01-proxy-managed
           refreshToken: oai-ort01-proxy-managed
 
-  - type: com.docker.sandbox/credential@1
+  - type: org.marsh/docker-inference@1
     optional: true
-    description: Docker Inference (open-weight models via your sbx login)
-    config:
-      service: sbx-login
-      phase: runtime
-      apiKey:
-        name: DOCKER_INFERENCE_TOKEN
-        proxyManaged: true
-        inject:
-          - {domain: inference.docker.com, header: Authorization, format: "Bearer %s"}
 
   - type: com.docker.sandbox/credential@1
     optional: true

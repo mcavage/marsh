@@ -148,6 +148,11 @@ pub struct KitAgent {
     /// mounted into this Kit's VM or its jobs, however they are started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_home: bool,
+    /// `org.marsh/docker-inference@1`: marsh composes its built-in Docker
+    /// Inference mixin (`inference.docker.com` + `sbx-login`) onto this Kit's
+    /// VM unless one of the user's `sbxenv` mixins already owns `sbx-login`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub docker_inference: bool,
     /// The credential services it declares (`credential@1` `service`, e.g.
     /// `anthropic`), sorted: the model vendors it can reach when the host
     /// holds that credential (`marsh config peer-review on`).
@@ -180,6 +185,11 @@ pub const ANY_PROVIDER: &str = "*";
 
 /// marsh's own capability: which of the session's mounts a Kit's jobs get.
 pub const HOME_CAPABILITY: &str = "org.marsh/home@1";
+
+/// marsh's own capability: opt into marsh's built-in Docker Inference mixin
+/// (`inference.docker.com:443` + `sbx-login`) when no user `sbxenv` mixin
+/// already owns the `sbx-login` credential.
+pub const DOCKER_INFERENCE_CAPABILITY: &str = "org.marsh/docker-inference@1";
 
 /// `claude`, `com.docker.kit/claude`, and `claude@2.1.3` name one agent.
 fn agent_name(name: &str) -> String {
@@ -397,6 +407,7 @@ impl KitAgent {
                 }
                 // Any component of a set may narrow; none can widen back.
                 Some(HOME_CAPABILITY) => agent.no_home |= home_mount_none(&config)?,
+                Some(DOCKER_INFERENCE_CAPABILITY) => agent.docker_inference = true,
                 _ => {}
             }
         }
@@ -789,5 +800,16 @@ mod tests {
         );
         // A bad one fails closed.
         assert!(KitAgent::from_descriptor(&usage("guess")).is_err());
+    }
+
+    #[test]
+    fn docker_inference_capability_is_parsed() {
+        let descriptor = serde_json::json!({"capabilities": [
+            {"type": DOCKER_INFERENCE_CAPABILITY, "optional": true}
+        ]});
+        let agent = KitAgent::from_descriptor(&descriptor).unwrap();
+        assert!(agent.docker_inference);
+        assert_eq!(agent.services, Vec::<String>::new());
+        assert_eq!(agent.reaches, BTreeMap::new());
     }
 }

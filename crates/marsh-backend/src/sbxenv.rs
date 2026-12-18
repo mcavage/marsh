@@ -827,8 +827,8 @@ impl StockDaemonBackend {
             if self.vm_quarantined(store, &vm.name) {
                 continue;
             }
-            let environment = self.environment_for_workload(&vm.kit_ref);
-            if vm.mixins != environment.kits {
+            let desired_mixins = self.effective_mixins_for_workload_identity(&vm.kit_ref);
+            if vm.mixins != desired_mixins {
                 if store.worker_busy(&vm.name) {
                     pending = true;
                 } else {
