@@ -235,7 +235,7 @@ impl StockDaemonBackend {
 
     /// Drop what this daemon run cached about a prepared Kit VM, so the next
     /// job validates it again (and starts it when stopped).
-    fn forget_prepared_worker(&self, spec: &KitVmSpec) {
+    pub(super) fn forget_prepared_worker(&self, spec: &KitVmSpec) {
         self.ready_kits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

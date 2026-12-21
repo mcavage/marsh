@@ -37,6 +37,11 @@ pub(crate) struct Record {
     /// the Kits a newer marsh ships only replaces these).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub automatic: std::collections::BTreeMap<String, String>,
+    /// Last resolved digest for each tagged `sbxenv` mixin reference
+    /// (`source -> repo@sha256:...`). When a mixin tag moves, commands using
+    /// it rotate their warm VM (retiring idle VMs and draining busy ones).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mixin_digests: std::collections::BTreeMap<String, String>,
 }
 
 impl Record {

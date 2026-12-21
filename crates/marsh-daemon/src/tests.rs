@@ -7067,6 +7067,104 @@ fn review_forced_stop_must_drain_background_kit_work_before_teardown() {
     );
 }
 
+/// `marsh stop --force` cancels live running jobs (sending `INT`) and detaches
+/// attached shells instead of refusing as busy, then tears down and stops.
+#[test]
+fn a_forced_stop_cancels_running_jobs_and_detaches_shells_then_stops() {
+    let home = home();
+    let backend = InstallInFlightBackend(Arc::default());
+    let server = Server::bind(home.path())
+        .unwrap()
+        .with_backend(Arc::new(backend.clone()))
+        .with_forced_stop_drain(Duration::from_secs(5));
+    let store = server.store.clone();
+    store
+        .register_worker(WorkerStatus {
+            worker_id: "target".into(),
+            vm_id: "target".into(),
+            scope_id: store.status(None).scope_id,
+            kit_ref: "kit:test".into(),
+            kits: vec!["pi".into()],
+            warm: true,
+            health: WorkerHealth::Ready,
+            container_capacity: 8,
+            active_container_ids: vec![],
+            quarantine: None,
+        })
+        .unwrap();
+    let session = store.attach_shell(1, authority("/Users/example/project", home.path()));
+    let (job, _) = store
+        .begin_job(NewJob {
+            label: None,
+            session_id: session.clone(),
+            command: "pi".into(),
+            kit_ref: "kit:test".into(),
+            workload_image: format!("fixture@sha256:{}", "a".repeat(64)),
+            mounts: vec![],
+        })
+        .unwrap();
+    store.reserve_worker(&job, "target", "target").unwrap();
+    store
+        .mark_running(&job, "target", "target", &"a".repeat(64))
+        .unwrap();
+
+    // Live running job must NOT appear as an unknown/lost execution.
+    assert_eq!(
+        store.jobs_whose_execution_may_run("target"),
+        Vec::<String>::new()
+    );
+    assert!(store.has_running_job_on("target"));
+
+    // Register a control callback that finishes the job cancelled when signalled.
+    let signalled = Arc::new(AtomicBool::new(false));
+    let signalled_cb = Arc::clone(&signalled);
+    let store_cb = store.clone();
+    let job_cb = job.clone();
+    store.register_job_control(
+        &job,
+        process::JobControl(Arc::new(move |sig| {
+            if sig == "INT" {
+                signalled_cb.store(true, Ordering::Release);
+                let _ = store_cb.finish_job_with_execution(
+                    &job_cb,
+                    ExecutionOutcome::Exited { code: 130 },
+                    ExitStatus {
+                        code: Some(130),
+                        cause: "cancelled".into(),
+                    },
+                    true,
+                    CleanupState::Verified,
+                    TimingReport::default(),
+                );
+            }
+        })),
+    );
+
+    let task = thread::spawn(move || server.serve_until(|| false).unwrap());
+    let client = Client::connect(home.path()).unwrap();
+
+    // Plain stop still refuses while the session and job are live.
+    let refused = client
+        .scope_lifecycle_with_timeout(PublicRequest::StopScope, PATIENCE)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("daemon is busy"), "{refused}");
+
+    // Forced stop cancels the job, detaches the shell, tears down, and stops.
+    let report = client.force_stop_scope().unwrap();
+    assert!(report.cleanup_complete, "{report:?}");
+    assert!(
+        signalled.load(Ordering::Acquire),
+        "live job was signalled INT"
+    );
+    assert_eq!(
+        *backend.0.calls.lock().unwrap(),
+        [ScopeLifecycleAction::Stop]
+    );
+    task.join().unwrap();
+    assert!(Client::connect_if_running(home.path()).unwrap().is_none());
+}
+
 /// A server whose background pass is held, with `backend`.
 fn serve_with_held_background_pass(
     backend: &InstallInFlightBackend,

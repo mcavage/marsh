@@ -50,6 +50,10 @@ const UNKEYED: &str = "unkeyed";
 /// also by the next daemon. The purpose keeps the file schema (and an older
 /// marsh) unchanged: an unknown purpose is never looked up by any marsh.
 const RETIRED: &str = "retired";
+/// A Kit VM draining active jobs after a reset or mixin rollover: no new job
+/// is assigned to it (so the next job allocates a fresh VM), running jobs
+/// finish undisturbed, and `retire_drained` / GC removes it once idle.
+const DRAINING: &str = "draining";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum VmClass {
@@ -683,7 +687,8 @@ impl VmOwnership {
             .and_then(|entry| entry.uuid.clone())
     }
 
-    /// Owned names (recorded UUID) whose purpose is Kit or unkeyed legacy.
+    /// Owned names (recorded UUID) whose purpose is Kit, unkeyed legacy,
+    /// retired, or draining.
     pub(crate) fn owned_kit_names(&self) -> Vec<String> {
         self.lock()
             .entries
@@ -692,7 +697,8 @@ impl VmOwnership {
                 entry.uuid.is_some()
                     && (entry.purpose == VmPurpose::Kit.label()
                         || entry.purpose == UNKEYED
-                        || entry.purpose == RETIRED)
+                        || entry.purpose == RETIRED
+                        || entry.purpose == DRAINING)
             })
             .map(|(name, _)| name.clone())
             .collect()
@@ -749,6 +755,45 @@ impl VmOwnership {
             .entries
             .get(name)
             .is_some_and(|entry| entry.purpose == RETIRED)
+    }
+
+    /// Persist that `name` is draining active jobs: no new lookup returns it
+    /// (so the next job allocates a fresh VM), while running jobs keep running
+    /// until `retire_drained` or GC removes it once idle.
+    pub(crate) fn mark_draining(&self, name: &str) -> Result<(), SbxError> {
+        let mut state = self.lock();
+        let before = state.snapshot();
+        let Some(entry) = state.entries.get_mut(name) else {
+            return Err(SbxError::HostGrantFence(format!(
+                "{name} is not recorded in the VM ownership map"
+            )));
+        };
+        if entry.purpose == DRAINING {
+            return Ok(());
+        }
+        entry.purpose = DRAINING.into();
+        if let Err(error) = self.persist(&state) {
+            self.rollback(&mut state, before);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_draining(&self, name: &str) -> bool {
+        self.lock()
+            .entries
+            .get(name)
+            .is_some_and(|entry| entry.purpose == DRAINING)
+    }
+
+    /// Every VM marked draining (`(name, key)`), recorded with a UUID.
+    pub(crate) fn draining_entries(&self) -> Vec<(String, String)> {
+        self.lock()
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.uuid.is_some() && entry.purpose == DRAINING)
+            .map(|(name, entry)| (name.clone(), entry.key.clone()))
+            .collect()
     }
 
     /// Every VM marked retired, removed or not yet.
@@ -952,7 +997,7 @@ impl VmOwnership {
     }
 
     /// Every live Kit entry, intent or recorded, as `(name, key)`; and the
-    /// recorded legacy and retired-for-good Kit VMs.
+    /// recorded legacy, retired-for-good, and draining Kit VMs.
     pub(crate) fn live_kit_entries(&self) -> Vec<(String, String)> {
         self.lock()
             .entries
@@ -960,7 +1005,9 @@ impl VmOwnership {
             .filter(|(_, entry)| {
                 entry.purpose == VmPurpose::Kit.label()
                     || (entry.uuid.is_some()
-                        && (entry.purpose == UNKEYED || entry.purpose == RETIRED))
+                        && (entry.purpose == UNKEYED
+                            || entry.purpose == RETIRED
+                            || entry.purpose == DRAINING))
             })
             .map(|(name, entry)| (name.clone(), entry.key.clone()))
             .collect()
