@@ -229,7 +229,11 @@ class Session:
         self.log = open(self.root / f"marshd-{time.monotonic_ns()}.log", "w")
         self.proc = subprocess.Popen(argv, stdout=self.log, stderr=subprocess.STDOUT, env=environment, cwd=next(iter(self.projects.values()), self.root))
         home = os.path.realpath(self.root / "mh")
-        sock = Path(f"/tmp/marsh-{os.getuid()}/{hashlib.sha256(home.encode()).hexdigest()[:16]}/s")
+        scope16 = hashlib.sha256(home.encode()).hexdigest()[:16]
+        user_home = self.env.get("HOME", "")
+        caches_sock = Path(user_home) / "Library/Caches/marsh/r" / scope16 / "s"
+        legacy_sock = Path(f"/tmp/marsh-{os.getuid()}/{scope16}/s")
+        sock = caches_sock if (user_home and len(str(caches_sock).encode()) < 100 and (Path(user_home) / "Library/Caches").is_dir()) else legacy_sock
         # A killed daemon leaves its socket file: wait until something accepts on it (never call
         # the CLI first, which would auto-start a daemon of its own), then require that this
         # process is the one that answers.

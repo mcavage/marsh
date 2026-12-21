@@ -1091,6 +1091,121 @@ fn endpoint_rejects_unsafe_home() {
     ));
 }
 
+#[test]
+fn endpoint_prefers_non_tmp_runtime_root_and_respects_socket_limit() {
+    let home = home();
+    let paths = EndpointPaths::for_home(home.path()).unwrap();
+    assert!(
+        paths.socket.as_os_str().as_encoded_bytes().len() < MAX_SOCKET_PATH_BYTES,
+        "socket path too long: {}",
+        paths.socket.display()
+    );
+    #[cfg(target_os = "macos")]
+    if let Some(user_home) = std::env::var_os("HOME").map(PathBuf::from)
+        && user_home.join("Library/Caches").is_dir()
+        && user_home
+            .join("Library/Caches/marsh/r/0123456789abcdef/s")
+            .as_os_str()
+            .as_encoded_bytes()
+            .len()
+            < MAX_SOCKET_PATH_BYTES
+    {
+        assert!(
+            !paths.runtime_directory.starts_with("/tmp"),
+            "expected macOS runtime dir outside /tmp, got {}",
+            paths.runtime_directory.display()
+        );
+        assert!(
+            paths
+                .runtime_directory
+                .starts_with(user_home.join("Library/Caches/marsh/r")),
+            "unexpected runtime dir {}",
+            paths.runtime_directory.display()
+        );
+    }
+    let lifecycle = Lifecycle::bind(home.path()).unwrap();
+    assert!(lifecycle.endpoint_alive());
+    lifecycle.touch_endpoint();
+    assert!(lifecycle.endpoint_alive());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_runtime_base_is_stable_before_and_after_library_caches_exists() {
+    let fake_home = tempfile::tempdir().unwrap();
+    let uid = rustix::process::getuid().as_raw();
+    let before = macos_runtime_base(fake_home.path(), uid).expect("base before Library/Caches");
+    ensure_runtime_base(&before).unwrap();
+    let after = macos_runtime_base(fake_home.path(), uid).expect("base after Library/Caches");
+    assert_eq!(before, after);
+    assert!(before.is_dir());
+}
+
+#[test]
+fn server_exits_cleanly_when_control_socket_is_unlinked_externally() {
+    let home = home();
+    let server = Arc::new(
+        Server::bind(home.path())
+            .unwrap()
+            .with_stock_sbx_probe_interval(Duration::from_millis(10)),
+    );
+    let paths = server.lifecycle.paths().clone();
+    let (stop, task) = start_server(Arc::clone(&server));
+    assert!(server.lifecycle.endpoint_alive());
+
+    // Simulate macOS's /tmp sweeper removing the control socket while marshd runs.
+    fs::remove_file(&paths.socket).unwrap();
+    assert!(!server.lifecycle.endpoint_alive());
+
+    // Idle daemon notices the lost socket and exits cleanly without needing stop.
+    task.join().unwrap();
+    drop(stop);
+    drop(server);
+
+    // Owner lock is released, so a fresh daemon binds immediately.
+    let replacement = Server::bind(home.path()).unwrap();
+    assert!(replacement.lifecycle.endpoint_alive());
+}
+
+#[test]
+fn receipt_journal_owner_lock_reports_holding_pid() {
+    let home = home();
+    let _first = receipt_journal::ReceiptJournal::open(home.path()).unwrap();
+    let error = receipt_journal::ReceiptJournal::open(home.path())
+        .unwrap_err()
+        .to_string();
+    let expected_pid = format!("(pid {})", std::process::id());
+    assert!(
+        error.contains(&expected_pid),
+        "expected error to include {expected_pid}, got: {error}"
+    );
+}
+
+#[test]
+fn client_connect_if_running_discovers_legacy_tmp_endpoint() {
+    let home = home();
+    let primary = EndpointPaths::for_home(home.path()).unwrap();
+    let legacy = EndpointPaths::legacy_for_home(home.path()).unwrap();
+    if primary == legacy {
+        return;
+    }
+    ensure_runtime_base(legacy.runtime_directory.parent().unwrap()).unwrap();
+    ensure_runtime_directory(&legacy.runtime_directory).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(&legacy.socket).unwrap();
+    fs::write(&legacy.lock, format!("{}\n", std::process::id())).unwrap();
+    create_token(&legacy.token).unwrap();
+
+    let client = Client::connect_if_running(home.path())
+        .unwrap()
+        .expect("legacy /tmp endpoint should be discovered");
+    assert_eq!(client.paths.socket, legacy.socket);
+
+    let _ = fs::remove_file(&legacy.socket);
+    let _ = fs::remove_file(&legacy.token);
+    let _ = fs::remove_file(&legacy.lock);
+    let _ = fs::remove_dir(&legacy.runtime_directory);
+}
+
 fn endpoint_paths(runtime_directory: PathBuf) -> EndpointPaths {
     EndpointPaths {
         socket: runtime_directory.join("s"),

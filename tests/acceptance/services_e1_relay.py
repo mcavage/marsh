@@ -526,11 +526,15 @@ class Daemon:
         self.process = subprocess.Popen(argv, stdout=self.log, stderr=subprocess.STDOUT, env=self.env, cwd=run_.projects["pA"])
         import hashlib as _h
         home = os.path.realpath(run_.root / "mh")
-        sock = Path(f"/tmp/marsh-{os.getuid()}/{_h.sha256(home.encode()).hexdigest()[:16]}/s")
+        scope16 = _h.sha256(home.encode()).hexdigest()[:16]
+        user_home = self.env.get("HOME", "")
+        caches_sock = Path(user_home) / "Library/Caches/marsh/r" / scope16 / "s"
+        legacy_sock = Path(f"/tmp/marsh-{os.getuid()}/{scope16}/s")
+        sock = caches_sock if (user_home and len(str(caches_sock).encode()) < 100 and (Path(user_home) / "Library/Caches").is_dir()) else legacy_sock
         deadline = time.monotonic() + 60
-        while not sock.exists() and time.monotonic() < deadline:
+        while not sock.exists() and not legacy_sock.exists() and time.monotonic() < deadline:
             time.sleep(0.2)
-        check("marshd/started", sock.exists(), f"pid {self.process.pid}")
+        check("marshd/started", sock.exists() or legacy_sock.exists(), f"pid {self.process.pid}")
 
     def cli(self, *args: str, timeout: int = 600) -> subprocess.CompletedProcess:
         env = {k: v for k, v in self.env.items() if k != "MARSH_TEST_BREAK"}
