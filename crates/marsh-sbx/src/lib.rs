@@ -2524,9 +2524,27 @@ impl StockSbx {
 
     /// Every Kit VM name the map records a UUID for: what the stale
     /// generation sweep (`reset_stale_scope_kit_vms_keeping_before`) visits.
+    /// Owned Kit VM names (recorded UUID): current, unkeyed legacy, retired,
+    /// or draining.
     #[must_use]
     pub fn owned_kit_vm_names(&self) -> Vec<String> {
         self.ownership.owned_kit_names()
+    }
+
+    /// Persist that `name` is draining active jobs: future `vm_name` lookups
+    /// allocate a fresh VM for its Kit, while running containers continue until
+    /// retired once idle.
+    ///
+    /// # Errors
+    /// Fails if `name` is not in the ownership map or persistence fails.
+    pub fn mark_kit_vm_draining(&self, name: &str) -> Result<(), SbxError> {
+        self.ownership.mark_draining(name)
+    }
+
+    /// Every owned Kit VM currently marked draining (`(name, ownership key)`).
+    #[must_use]
+    pub fn draining_kit_vm_entries(&self) -> Vec<(String, String)> {
+        self.ownership.draining_entries()
     }
 
     /// The recorded name of `(purpose, key)`, never assigning one.
@@ -3231,6 +3249,9 @@ impl StockSbx {
                 "{} (retired for good; the next call creates a new VM)",
                 spec.name
             )));
+        }
+        if self.ownership.is_draining(&spec.name) {
+            return Err(SbxError::StaleVmName(spec.name.clone()));
         }
         // A create is submitted only under a live entry of the map: a name
         // retired since it was chosen would land as a VM nobody owns. A

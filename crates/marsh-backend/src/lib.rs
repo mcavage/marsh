@@ -5712,7 +5712,7 @@ impl StockDaemonBackend {
                         state: ScopeCleanupState::CleanupUncertain,
                         vm: Some(vm.clone()),
                         detail: Some(format!(
-                            "kept: job {} may still be running there (marsh lost track of its execution), and marsh could not verify that nothing runs: {why}; `marsh stop --force` removes it, ending whatever still runs",
+                            "kept — could not confirm idle ({why}); untracked job(s): {}; run `marsh stop --force` to remove now",
                             jobs.join(", ")
                         )),
                     });
@@ -5754,7 +5754,7 @@ impl StockDaemonBackend {
                     state: ScopeCleanupState::CleanupUncertain,
                     vm: Some(vm.clone()),
                     detail: Some(format!(
-                        "kept: job {} may still be running there (marsh lost track of its execution), and marsh could not verify that nothing runs: {why}; `marsh stop --force` removes it, ending whatever still runs",
+                        "kept — could not confirm idle ({why}); untracked job(s): {}; run `marsh stop --force` to remove now",
                         jobs.join(", ")
                     )),
                 });
@@ -5941,6 +5941,39 @@ impl StockDaemonBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(change.spec.name.clone(), change);
+    }
+
+    /// Move an active busy Kit VM `name` (keyed by `owner`) into draining
+    /// state under its Kit lock: persist `draining` in `vm-ownership.json` so
+    /// the next job immediately allocates a fresh VM, evict cached readiness,
+    /// and register it in `draining_kits` so `retire_drained` removes it once
+    /// its running jobs end.
+    pub(crate) fn drain_active_kit_vm(
+        &self,
+        command: &str,
+        name: &str,
+        owner: &str,
+        change: &'static str,
+    ) -> Result<(), DaemonError> {
+        let workload = self
+            .registered_kit(command)
+            .ok()
+            .and_then(|kit| kit.workload.capture_generation().ok())
+            .filter(|w| w.identity() == owner)
+            .or_else(|| NativeKitRef::immutable_oci(owner).ok())
+            .ok_or_else(|| {
+                DaemonError::InvalidState(format!("{command}: cannot resolve Kit spec for {owner}"))
+            })?;
+        let spec = self.kit_spec_for_workload_named(workload, name.to_owned())?;
+        self.sbx.mark_kit_vm_draining(name).map_err(backend_error)?;
+        self.forget_prepared_worker(&spec);
+        self.drain(DrainingKit {
+            command: command.to_owned(),
+            spec,
+            change,
+            to: Some(owner.to_owned()),
+        });
+        Ok(())
     }
 
     /// `marsh status`: the changes whose previous Kit still has work.
@@ -6687,11 +6720,45 @@ impl StockDaemonBackend {
                 AutoOutcome::Problem(problem) => problems.push(format!("{command}: {problem}")),
             }
         }
+        let mixin_digests_update = due.then(|| {
+            let (digests, mixin_problems) = self.auto_update_mixins(&record, store);
+            problems.extend(mixin_problems);
+            digests
+        });
         let switched = !updates.is_empty();
+        self.record_auto_update_pass(
+            auto,
+            due,
+            now_ms,
+            switched,
+            &targets,
+            waiting,
+            updates,
+            problems,
+            mixin_digests_update,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_auto_update_pass(
+        &self,
+        auto: &AutoUpdate,
+        due: bool,
+        now_ms: u64,
+        switched: bool,
+        targets: &[String],
+        waiting: BTreeSet<String>,
+        updates: Vec<KitUpdateRecord>,
+        problems: Vec<String>,
+        mixin_digests_update: Option<BTreeMap<String, String>>,
+    ) {
         self.update_kit_record(|record| {
             if switched {
                 auto.notices_pending
                     .store(true, std::sync::atomic::Ordering::Release);
+            }
+            if let Some(digests) = mixin_digests_update {
+                record.mixin_digests = digests;
             }
             if due {
                 record.last_check = Some(marsh_daemon::KitUpdateCheck {
@@ -6780,6 +6847,117 @@ impl StockDaemonBackend {
             }
             Err(UpgradeFailure::Failed(error)) => AutoOutcome::Problem(error.to_string()),
         }
+    }
+
+    /// Check tagged OCI mixins attached via `sbxenv` (`~/.marsh/sbxenv.d/`,
+    /// `~/.marsh/sbxenvs/`) against the registry. When a mixin tag's digest
+    /// moves, invalidate its cached credential inspection and rotate every
+    /// warm VM using it (retiring idle VMs and draining busy ones so new jobs
+    /// pick up the new mixin immediately while running tabs finish cleanly).
+    fn auto_update_mixins(
+        &self,
+        record: &kit_auto_update::Record,
+        store: &DaemonStore,
+    ) -> (BTreeMap<String, String>, Vec<String>) {
+        let mut by_mixin = BTreeMap::<String, Vec<String>>::new();
+        for command in self.command_names() {
+            for mixin in self.environment(&command).kits {
+                let raw = mixin.source.trim();
+                if raw.is_empty()
+                    || raw.starts_with('/')
+                    || raw.starts_with("./")
+                    || raw.starts_with("../")
+                    || raw.starts_with("file://")
+                    || raw.contains("@sha256:")
+                {
+                    continue;
+                }
+                by_mixin
+                    .entry(raw.to_owned())
+                    .or_default()
+                    .push(command.clone());
+            }
+        }
+        let mut next_digests = BTreeMap::new();
+        let mut problems = Vec::new();
+        let mut rotated_owners = BTreeSet::new();
+        for (source, commands) in by_mixin {
+            let trimmed = source.strip_prefix("oci://").unwrap_or(&source);
+            let Ok(tag) = KitTag::parse(trimmed) else {
+                continue;
+            };
+            let resolved = match self.sbx.resolve_kit_tag(&tag) {
+                Ok(image) => image.as_str().to_owned(),
+                Err(error) => {
+                    if let Some(prev) = record.mixin_digests.get(&source) {
+                        next_digests.insert(source.clone(), prev.clone());
+                    }
+                    problems.push(format!("mixin {source}: {error}"));
+                    continue;
+                }
+            };
+            next_digests.insert(source.clone(), resolved.clone());
+            let Some(previous) = record.mixin_digests.get(&source) else {
+                // First observation: baseline without rotating existing VMs.
+                continue;
+            };
+            if previous == &resolved {
+                continue;
+            }
+            self.mixin_sbx_login_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&source);
+            for command in commands {
+                let Ok(workload) = self
+                    .registered_kit(&command)
+                    .and_then(|kit| kit.workload.capture_generation().map_err(backend_error))
+                else {
+                    continue;
+                };
+                let owner = workload.identity().to_owned();
+                if !rotated_owners.insert(owner.clone()) {
+                    continue;
+                }
+                if let Err(error) = self.rotate_kit_vm_for_mixin(&command, &owner, store) {
+                    problems.push(format!("{command}: mixin update rotation failed: {error}"));
+                }
+            }
+        }
+        (next_digests, problems)
+    }
+
+    /// Under the Kit lock for `owner`, retire the active VM if idle or drain it
+    /// if healthy and busy so the next job creates a fresh VM with updated mixins.
+    fn rotate_kit_vm_for_mixin(
+        &self,
+        command: &str,
+        owner: &str,
+        store: &DaemonStore,
+    ) -> Result<(), DaemonError> {
+        let Ok(_admission) =
+            store.begin_background_request(format!("the mixin update of {command}"))
+        else {
+            return Ok(());
+        };
+        let lock = self.kit_lock_for_key(owner)?;
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(name) = self.sbx.recorded_vm_name(VmPurpose::Kit, owner) else {
+            return Ok(());
+        };
+        if self.vm_quarantined(store, &name) {
+            return Ok(());
+        }
+        if let Some(claim) = self.automatic_claim(store, &name) {
+            self.retire_claimed_named(store, &BTreeMap::from([(name, owner.to_owned())]), &claim)?;
+            return Ok(());
+        }
+        if store.has_running_job_on(&name) && store.jobs_whose_execution_may_run(&name).is_empty() {
+            self.drain_active_kit_vm(command, &name, owner, "mixin-update")?;
+        }
+        Ok(())
     }
 
     /// Show each automatic update's one-line notice once: on the next
@@ -7014,10 +7192,17 @@ impl StockDaemonBackend {
             else {
                 continue;
             };
-            // A command registered to that Kit again (a reinstall) uses it.
-            if !self
-                .kit_names_for_workload(spec.workload_kit.identity())
-                .is_empty()
+            // A command registered to that Kit again (a reinstall) uses it
+            // only if this VM is still the active VM for that workload (not
+            // marked draining for a reset or mixin rollover).
+            if self
+                .sbx
+                .recorded_vm_name(VmPurpose::Kit, spec.workload_kit.identity())
+                .as_deref()
+                == Some(name.as_str())
+                && !self
+                    .kit_names_for_workload(spec.workload_kit.identity())
+                    .is_empty()
             {
                 self.draining_kits
                     .lock()
@@ -7047,6 +7232,37 @@ impl StockDaemonBackend {
                 Err(error) => {
                     eprintln!("marshd: {command}: drained VM {name} not removed: {error}");
                 }
+            }
+        }
+        // Also retire any VM persisted as `draining` by an earlier daemon run
+        // once it is provably idle.
+        let tracked = self
+            .draining_kits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        for (name, owner) in self.sbx.draining_kit_vm_entries() {
+            if tracked.contains(&name)
+                || store.worker_busy(&name)
+                || self.sbx.kit_vm_in_use(&name, &live)
+            {
+                continue;
+            }
+            let Ok(lock) = self.kit_lock_for_key(&owner) else {
+                continue;
+            };
+            let _guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(claim) = self.automatic_claim(store, &name) else {
+                continue;
+            };
+            if let Err(error) =
+                self.retire_claimed_named(store, &BTreeMap::from([(name.clone(), owner)]), &claim)
+            {
+                eprintln!("marshd: drained VM {name} not removed: {error}");
             }
         }
     }
@@ -12080,6 +12296,78 @@ mod kit_lifecycle_callers {
         local.auto_update_pass(&DaemonStore::new(home.path()), DAY);
         assert!(!local.command_names().contains(&"hermes".to_owned()));
         assert_eq!(registry.calls("docker.io/mcavage/marsh-hermes:stable"), 0);
+    }
+
+    /// When a tagged `sbxenv` mixin (e.g. `gateway-mixin`) moves to a new
+    /// digest in the registry, `auto_update_pass` rotates the warm VM using it
+    /// (retiring idle VMs and draining busy healthy VMs).
+    #[test]
+    fn mixin_tag_update_drains_busy_vm_and_rotates_to_fresh_vm() {
+        let home = tempfile::tempdir().unwrap();
+        let mixin_tag = "docker.io/docker/marsh-pix-docker-internal:gateway-mixin";
+        let mixin_v1 = format!(
+            "docker.io/docker/marsh-pix-docker-internal@sha256:{}",
+            "1".repeat(64)
+        );
+        let mixin_v2 = format!(
+            "docker.io/docker/marsh-pix-docker-internal@sha256:{}",
+            "2".repeat(64)
+        );
+        let registry = Registry::new(OLD, Some(1));
+        registry
+            .tags
+            .lock()
+            .unwrap()
+            .insert(mixin_tag.into(), Some(mixin_v1.clone()));
+        let backend = automatic(
+            daemon(home.path(), &registry, None, None),
+            home.path(),
+            None,
+        );
+        let sbxenvs = home.path().join("sbxenvs");
+        fs::create_dir_all(&sbxenvs).unwrap();
+        fs::write(
+            sbxenvs.join("pix.yaml"),
+            format!("{{\"schemaVersion\":\"1\",\"kits\":[\"{mixin_tag}\"]}}\n"),
+        )
+        .unwrap();
+        backend.refresh_sbxenv();
+        let vm1 = backend.sbx.vm_name(VmPurpose::Kit, OLD).unwrap();
+        let store = busy_store(home.path(), &backend);
+
+        // First pass: records baseline digest; does not drain vm1.
+        backend.auto_update_pass(&store, DAY);
+        assert_eq!(
+            kit_auto_update::read(&backend.config.control_home)
+                .mixin_digests
+                .get(mixin_tag)
+                .map(String::as_str),
+            Some(mixin_v1.as_str())
+        );
+        assert_eq!(
+            backend.sbx.recorded_vm_name(VmPurpose::Kit, OLD).as_deref(),
+            Some(vm1.as_str())
+        );
+
+        // Mixin tag moves to v2; next due pass drains vm1 so new jobs get a fresh VM.
+        registry
+            .tags
+            .lock()
+            .unwrap()
+            .insert(mixin_tag.into(), Some(mixin_v2.clone()));
+        backend.auto_update_pass(&store, 2 * DAY);
+        assert_eq!(
+            kit_auto_update::read(&backend.config.control_home)
+                .mixin_digests
+                .get(mixin_tag)
+                .map(String::as_str),
+            Some(mixin_v2.as_str())
+        );
+        let vm2 = backend.sbx.vm_name(VmPurpose::Kit, OLD).unwrap();
+        assert_ne!(
+            vm1, vm2,
+            "new job allocates a fresh VM with the updated mixin"
+        );
     }
 
     #[test]

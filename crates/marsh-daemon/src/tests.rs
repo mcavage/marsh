@@ -2423,8 +2423,8 @@ fn a_reset_names_what_blocks_it_and_asks_a_gone_clients_jobs_to_end() {
     );
     assert_eq!(departed(&store), Vec::<String>::new());
     let blockers = store.lifecycle_blockers().join("\n");
-    assert!(blockers.contains(&format!("pid {gone_pid}")) && blockers.contains("is gone"));
-    assert!(blockers.contains("/Users/example/live") && blockers.contains("still running"));
+    assert!(blockers.contains(&format!("pid {gone_pid}")) && blockers.contains("process gone"));
+    assert!(blockers.contains("/Users/example/live") && blockers.contains("(running)"));
     assert!(blockers.contains(&gone_job[..8]) && blockers.contains(&live_job[..8]));
 }
 
@@ -2442,10 +2442,7 @@ fn a_gone_clients_session_is_not_promised_a_release_within_seconds() {
     };
     let gone = store.attach_shell(gone_pid, authority("/Users/example/gone", home.path()));
     let blockers = store.lifecycle_blockers();
-    assert!(
-        blockers[0].contains("usually released within seconds"),
-        "{blockers:?}"
-    );
+    assert!(blockers[0].contains("process gone"), "{blockers:?}");
     store
         .lock()
         .shell_attachments
@@ -2457,21 +2454,13 @@ fn a_gone_clients_session_is_not_promised_a_release_within_seconds() {
     );
     let message = busy_blockers_message(&blockers);
     assert!(
-        message.starts_with("daemon is busy: a session of pid "),
+        message.starts_with("daemon is busy:\n  - session pid "),
         "{message}"
     );
-    assert!(
-        message.contains("usually released within seconds"),
-        "{message}"
-    );
-    assert!(message.contains("several minutes"), "{message}");
-    assert!(message.contains("up to about 10"), "{message}");
+    assert!(message.contains("within seconds"), "{message}");
+    assert!(message.contains("~10 min"), "{message}");
     assert!(message.contains("`sbx ls`"), "{message}");
-    assert!(
-        message.ends_with("a reset or stop retries once it is"),
-        "{message}"
-    );
-    assert!(!message.contains("is released within seconds"), "{message}");
+    assert!(message.contains("`marsh stop --force`"), "{message}");
     assert!(busy_lifecycle_refusal(&message));
     assert!(!transient_busy(&message));
 }
@@ -2512,21 +2501,14 @@ fn the_refusal_a_client_gets_for_a_session_being_torn_down_says_it_can_take_minu
         panic!("expected a refusal, got {reply:?}")
     };
     assert!(
-        message.starts_with("daemon is busy: a session of pid "),
+        message.starts_with("daemon is busy:\n  - session pid "),
         "{message}"
     );
     assert!(message.contains("still being torn down"), "{message}");
-    assert!(
-        message.contains("usually released within seconds"),
-        "{message}"
-    );
-    assert!(message.contains("several minutes"), "{message}");
+    assert!(message.contains("within seconds"), "{message}");
+    assert!(message.contains("~10 min"), "{message}");
     assert!(message.contains("`sbx ls`"), "{message}");
-    assert!(
-        message.ends_with("a reset or stop retries once it is"),
-        "{message}"
-    );
-    assert!(!message.contains("is released within seconds"), "{message}");
+    assert!(message.contains("`marsh stop --force`"), "{message}");
     assert!(busy_lifecycle_refusal(&message) && !transient_busy(&message));
 }
 
@@ -2560,7 +2542,7 @@ fn a_pid_is_a_process_only_with_its_start_time() {
     assert_eq!(id(&ours), ProcessIdentity::Unverified);
     assert!(!departed(&store).contains(&ours));
     let blockers = store.lifecycle_blockers().join("\n");
-    assert!(blockers.contains("cannot be identified") && blockers.contains("ps -p"));
+    assert!(blockers.contains("unknown process") && blockers.contains("ps -p"));
     assert!(!blockers.contains("kill"));
 }
 
@@ -4979,7 +4961,7 @@ fn stop_does_not_wait_out_an_attached_session() {
         .to_string();
     task.join().unwrap();
     assert!(started.elapsed() < Duration::from_secs(10), "{refused}");
-    assert!(refused.contains("a session of pid"), "{refused}");
+    assert!(refused.contains("session pid "), "{refused}");
 }
 
 /// The owner unlinks its lock while the stopping client may be between the
@@ -7065,6 +7047,104 @@ fn review_forced_stop_must_drain_background_kit_work_before_teardown() {
             .load(Ordering::Acquire),
         "teardown ran during background Kit work: {result:?}"
     );
+}
+
+/// `marsh stop --force` cancels live running jobs (sending `INT`) and detaches
+/// attached shells instead of refusing as busy, then tears down and stops.
+#[test]
+fn a_forced_stop_cancels_running_jobs_and_detaches_shells_then_stops() {
+    let home = home();
+    let backend = InstallInFlightBackend(Arc::default());
+    let server = Server::bind(home.path())
+        .unwrap()
+        .with_backend(Arc::new(backend.clone()))
+        .with_forced_stop_drain(Duration::from_secs(5));
+    let store = server.store.clone();
+    store
+        .register_worker(WorkerStatus {
+            worker_id: "target".into(),
+            vm_id: "target".into(),
+            scope_id: store.status(None).scope_id,
+            kit_ref: "kit:test".into(),
+            kits: vec!["pi".into()],
+            warm: true,
+            health: WorkerHealth::Ready,
+            container_capacity: 8,
+            active_container_ids: vec![],
+            quarantine: None,
+        })
+        .unwrap();
+    let session = store.attach_shell(1, authority("/Users/example/project", home.path()));
+    let (job, _) = store
+        .begin_job(NewJob {
+            label: None,
+            session_id: session.clone(),
+            command: "pi".into(),
+            kit_ref: "kit:test".into(),
+            workload_image: format!("fixture@sha256:{}", "a".repeat(64)),
+            mounts: vec![],
+        })
+        .unwrap();
+    store.reserve_worker(&job, "target", "target").unwrap();
+    store
+        .mark_running(&job, "target", "target", &"a".repeat(64))
+        .unwrap();
+
+    // Live running job must NOT appear as an unknown/lost execution.
+    assert_eq!(
+        store.jobs_whose_execution_may_run("target"),
+        Vec::<String>::new()
+    );
+    assert!(store.has_running_job_on("target"));
+
+    // Register a control callback that finishes the job cancelled when signalled.
+    let signalled = Arc::new(AtomicBool::new(false));
+    let signalled_cb = Arc::clone(&signalled);
+    let store_cb = store.clone();
+    let job_cb = job.clone();
+    store.register_job_control(
+        &job,
+        process::JobControl(Arc::new(move |sig| {
+            if sig == "INT" {
+                signalled_cb.store(true, Ordering::Release);
+                let _ = store_cb.finish_job_with_execution(
+                    &job_cb,
+                    ExecutionOutcome::Exited { code: 130 },
+                    ExitStatus {
+                        code: Some(130),
+                        cause: "cancelled".into(),
+                    },
+                    true,
+                    CleanupState::Verified,
+                    TimingReport::default(),
+                );
+            }
+        })),
+    );
+
+    let task = thread::spawn(move || server.serve_until(|| false).unwrap());
+    let client = Client::connect(home.path()).unwrap();
+
+    // Plain stop still refuses while the session and job are live.
+    let refused = client
+        .scope_lifecycle_with_timeout(PublicRequest::StopScope, PATIENCE)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("daemon is busy"), "{refused}");
+
+    // Forced stop cancels the job, detaches the shell, tears down, and stops.
+    let report = client.force_stop_scope().unwrap();
+    assert!(report.cleanup_complete, "{report:?}");
+    assert!(
+        signalled.load(Ordering::Acquire),
+        "live job was signalled INT"
+    );
+    assert_eq!(
+        *backend.0.calls.lock().unwrap(),
+        [ScopeLifecycleAction::Stop]
+    );
+    task.join().unwrap();
+    assert!(Client::connect_if_running(home.path()).unwrap().is_none());
 }
 
 /// A server whose background pass is held, with `backend`.

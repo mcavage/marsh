@@ -829,8 +829,40 @@ impl StockDaemonBackend {
             }
             let desired_mixins = self.effective_mixins_for_workload_identity(&vm.kit_ref);
             if vm.mixins != desired_mixins {
-                if store.worker_busy(&vm.name) {
+                let Ok(lock) = self.kit_lock_for_key(&vm.kit_ref) else {
                     pending = true;
+                    continue;
+                };
+                let _guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if store.worker_busy(&vm.name) {
+                    if store.has_running_job_on(&vm.name)
+                        && !self.vm_quarantined(store, &vm.name)
+                        && store.jobs_whose_execution_may_run(&vm.name).is_empty()
+                        && self
+                            .sbx
+                            .recorded_vm_name(marsh_sbx::VmPurpose::Kit, &vm.kit_ref)
+                            .as_deref()
+                            == Some(vm.name.as_str())
+                    {
+                        let command = self
+                            .kit_names_for_workload(&vm.kit_ref)
+                            .into_iter()
+                            .next()
+                            .unwrap_or_else(|| vm.name.clone());
+                        if let Err(error) = self.drain_active_kit_vm(
+                            &command,
+                            &vm.name,
+                            &vm.kit_ref,
+                            "sbxenv-update",
+                        ) {
+                            eprintln!("marshd: sbxenv: {}: {error}", vm.name);
+                            pending = true;
+                        }
+                    } else {
+                        pending = true;
+                    }
                 } else {
                     self.ready_kits
                         .lock()

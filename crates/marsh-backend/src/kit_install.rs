@@ -252,17 +252,7 @@ impl StockDaemonBackend {
                 }
                 may_land
             } else {
-                // A job whose execution is unknown (a restart lost it, or its
-                // executor could not read it) may still run: the VM goes only
-                // once a fresh look, under its Kit lock, finds no container
-                // running there (`KitInstall.tla` `releaseUnknown`).
-                let verified = self.verify_unknown_executions(store, &plan)?;
-                let claim = Self::claim_retirement(
-                    store,
-                    plan.targets.keys().cloned().collect(),
-                    &verified,
-                )?;
-                self.retire_claimed_named(store, &plan.targets, &claim)?
+                self.reset_named_targets(store, &plan, &mut reply)?
             };
             reply.extend(may_land.into_iter().filter(|vm| submitted.contains(vm)).map(|vm| {
                 format!("{vm}: nothing is listed under it yet; its VM create may still land, and a later reset removes it")
@@ -272,6 +262,57 @@ impl StockDaemonBackend {
         Err(DaemonError::InvalidState(
             "the Kit VMs to reset kept changing while the reset waited for them; nothing was removed, try again".into(),
         ))
+    }
+
+    /// Execute a named `marsh workers reset`: drain healthy busy active VMs so
+    /// new jobs immediately allocate a fresh VM, and retire all remaining
+    /// targets after verifying any unknown executions.
+    fn reset_named_targets(
+        &self,
+        store: &DaemonStore,
+        plan: &ResetPlan,
+        reply: &mut Vec<String>,
+    ) -> Result<Vec<String>, DaemonError> {
+        let mut remaining = plan.targets.clone();
+        let mut drained_any = false;
+        for (name, owner) in &plan.targets {
+            if store.has_running_job_on(name)
+                && !self.vm_quarantined(store, name)
+                && store.jobs_whose_execution_may_run(name).is_empty()
+                && self.sbx.recorded_vm_name(VmPurpose::Kit, owner).as_deref()
+                    == Some(name.as_str())
+            {
+                remaining.remove(name);
+                let command = plan
+                    .names
+                    .get(owner)
+                    .and_then(|names| names.iter().next())
+                    .cloned()
+                    .unwrap_or_else(|| name.clone());
+                self.drain_active_kit_vm(&command, name, owner, "reset")?;
+                reply.retain(|entry| entry != &command);
+                reply.push(format!(
+                    "{command} (draining {name}: new jobs start on a fresh VM, and {name} will be removed when idle)"
+                ));
+                drained_any = true;
+            }
+        }
+        if remaining.is_empty() && drained_any {
+            return Ok(Vec::new());
+        }
+        let remaining_plan = ResetPlan {
+            targets: remaining,
+            names: plan.names.clone(),
+            keys: plan.keys.clone(),
+            selected: plan.selected.clone(),
+        };
+        let verified = self.verify_unknown_executions(store, &remaining_plan)?;
+        let claim = Self::claim_retirement(
+            store,
+            remaining_plan.targets.keys().cloned().collect(),
+            &verified,
+        )?;
+        self.retire_claimed_named(store, &remaining_plan.targets, &claim)
     }
 
     /// The targets of `plan` with a job whose execution is unknown on which
@@ -299,7 +340,7 @@ impl StockDaemonBackend {
                         |names| names.iter().cloned().collect::<Vec<_>>().join(", "),
                     );
                     return Err(DaemonError::InvalidState(format!(
-                        "{kit}: job {} may still be running on its VM {name} (marsh lost track of its execution), and marsh could not verify that nothing runs there: {why}; nothing was removed. marsh retires the VM on its own once it verifies that; `marsh stop --force` removes it now, ending whatever still runs there",
+                        "{kit}: kept VM {name} — could not confirm idle ({why})\n  untracked job(s): {}\n  Wait for automatic retirement, or run `marsh stop --force` to remove it now.",
                         jobs.join(", ")
                     )));
                 }
@@ -3386,5 +3427,137 @@ mod tests {
     fn review_v2f_old_generation_released_when_empty() {
         let (lab, vm, report) = review_v2f_old_generation(Live::None, false);
         assert!(lab.stock.removed().iter().any(|r| r == &vm), "{report:?}");
+    }
+
+    /// `marsh workers reset NAME` on a healthy busy Kit VM drains the old VM
+    /// instead of hard-refusing: running jobs keep running undisturbed, the
+    /// next lookup immediately allocates a fresh VM, and `retire_drained`
+    /// removes the old VM once idle (also after a daemon restart).
+    #[test]
+    fn reset_name_drains_healthy_busy_vm_and_retires_when_idle() {
+        use marsh_daemon::{CleanupState, ExitStatus, SessionAuthority, TimingReport};
+        let lab = Lab::new();
+        lab.register("hf", &reference('c'));
+        let vm1 = lab
+            .backend
+            .sbx
+            .vm_name(marsh_sbx::VmPurpose::Kit, &reference('c'))
+            .unwrap();
+        lab.stock.seed(&vm1);
+        lab.backend.sbx.stock_inventory(true).unwrap();
+        let store = lab.store();
+        ready_worker(store, &vm1, &reference('c'), "hf");
+        let session = store.attach_shell(
+            1,
+            SessionAuthority {
+                username: "alice".into(),
+                uid: 501,
+                gid: 20,
+                launch_directory: lab.home.path().into(),
+                guest_home: "/Users/alice".into(),
+                home_backing: lab.home.path().into(),
+                ephemeral_home: false,
+            },
+        );
+        let job = running_job(
+            store,
+            &session,
+            &vm1,
+            ("hf", &reference('c')),
+            &"a".repeat(64),
+        );
+
+        // A live running job must NOT be reported as a lost/unknown execution.
+        assert_eq!(
+            store.jobs_whose_execution_may_run(&vm1),
+            Vec::<String>::new()
+        );
+        assert!(store.has_running_job_on(&vm1));
+
+        // Reset drains the busy healthy VM instead of refusing or removing it.
+        let reply = lab.reset(&["hf"]).unwrap();
+        assert!(
+            reply
+                .iter()
+                .any(|line| line.contains(&vm1) && line.contains("draining")),
+            "expected draining notice: {reply:?}"
+        );
+        assert!(
+            lab.stock.listed().contains(&vm1),
+            "draining reset must not remove a VM while a job runs"
+        );
+        assert!(
+            lab.backend
+                .sbx
+                .draining_kit_vm_entries()
+                .iter()
+                .any(|(name, _)| name == &vm1),
+            "draining purpose must be persisted in vm-ownership"
+        );
+
+        // Next VM allocation for the same Kit immediately gets a fresh VM name.
+        let vm2 = lab
+            .backend
+            .sbx
+            .vm_name(marsh_sbx::VmPurpose::Kit, &reference('c'))
+            .unwrap();
+        assert_ne!(vm1, vm2, "draining VM must not be handed out to new jobs");
+
+        // While the job is still running, retire_drained leaves vm1 alone.
+        lab.backend.retire_drained(store);
+        assert!(lab.stock.listed().contains(&vm1));
+
+        // Once the job ends cleanly, retire_drained removes vm1.
+        store
+            .finish_job(
+                &job,
+                ExitStatus {
+                    code: Some(0),
+                    cause: String::new(),
+                },
+                true,
+                CleanupState::Verified,
+                TimingReport::default(),
+            )
+            .unwrap();
+        lab.backend.retire_drained(store);
+        assert!(
+            lab.stock.removed().contains(&vm1),
+            "drained VM must be retired once idle"
+        );
+    }
+
+    /// A VM marked draining before a daemon restart is still retired once idle
+    /// by the restarted daemon's `retire_drained`, even though in-memory
+    /// `draining_kits` starts empty.
+    #[test]
+    fn persisted_draining_vm_is_retired_after_restart_when_idle() {
+        let mut lab = Lab::new();
+        lab.register("hf", &reference('c'));
+        let vm1 = lab
+            .backend
+            .sbx
+            .vm_name(marsh_sbx::VmPurpose::Kit, &reference('c'))
+            .unwrap();
+        lab.stock.seed(&vm1);
+        lab.backend.sbx.stock_inventory(true).unwrap();
+        lab.backend.sbx.mark_kit_vm_draining(&vm1).unwrap();
+
+        // Simulate daemon restart: fresh backend with empty in-memory draining_kits.
+        lab.restart();
+        assert_eq!(
+            lab.backend
+                .sbx
+                .draining_kit_vm_entries()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>(),
+            vec![vm1.clone()]
+        );
+        lab.backend.retire_drained(lab.store());
+        assert!(
+            lab.stock.removed().contains(&vm1),
+            "persisted draining VM must be removed after restart once idle"
+        );
     }
 }

@@ -129,9 +129,10 @@ const BACKGROUND_PASS: &str = "the background Kit pass";
 const SCOPE_LIFECYCLE_REPLY_TIMEOUT: Duration = Duration::from_mins(9);
 const RESIDENT_SHUTDOWN_RETRY_TIMEOUT: Duration = Duration::from_millis(250);
 const RESIDENT_SHUTDOWN_RETRY_INTERVAL: Duration = Duration::from_millis(10);
-const BUSY_LIFECYCLE_MESSAGE: &str = "daemon has active shell sessions or jobs, or unrecovered shell cleanup uncertainty; exit active shells and use host `marsh reset` or `marsh stop` to recover";
+const BUSY_LIFECYCLE_MESSAGE: &str =
+    "daemon has active sessions or jobs; exit them or run `marsh stop --force`";
 /// Start of the busy refusal that names what blocks the daemon.
-const BUSY_BLOCKED: &str = "daemon is busy: ";
+const BUSY_BLOCKED: &str = "daemon is busy:";
 /// What follows [`BUSY_BLOCKED`] when only other requests hold the daemon:
 /// a client waits for them (`transient_busy`).
 const REQUEST_IN_FLIGHT: &str = "a request was still being served";
@@ -170,7 +171,7 @@ fn stock_sbx_removed(path: Option<&Path>) -> bool {
 fn transient_busy(message: &str) -> bool {
     message
         .strip_prefix(BUSY_BLOCKED)
-        .is_some_and(|rest| rest.starts_with(REQUEST_IN_FLIGHT))
+        .is_some_and(|rest| rest.trim_start().starts_with(REQUEST_IN_FLIGHT))
 }
 
 /// `a status request`, for a busy refusal.
@@ -190,10 +191,25 @@ fn request_label(body: &PublicRequest) -> String {
 /// for two (`marsh-sbx`'s `PREPARATION_SBX_TIMEOUT` and `LIFECYCLE_FENCE_WAIT`,
 /// pinned by a test there).
 fn busy_blockers_message(blockers: &[String]) -> String {
-    format!(
-        "{BUSY_BLOCKED}{}; a session whose client is gone is usually released within seconds, but if the stock `sbx` is not responding it can take several minutes (a stock call is cut off after 5 minutes, and a teardown can wait for two: up to about 10; check `sbx ls`); a reset or stop retries once it is",
-        blockers.join("; ")
-    )
+    let mut out = format!("{BUSY_BLOCKED}\n");
+    for blocker in blockers {
+        out.push_str("  - ");
+        out.push_str(blocker);
+        out.push('\n');
+    }
+    let has_gone = blockers
+        .iter()
+        .any(|line| line.contains("still being torn down") || line.contains("process gone"));
+    if has_gone {
+        out.push_str(
+            "Gone sessions usually clear within seconds (up to ~10 min if `sbx` is stuck; check `sbx ls`), or run `marsh stop --force`.",
+        );
+    } else {
+        out.push_str(
+            "Exit those sessions/jobs, or run `marsh stop --force` to cancel them and stop now.",
+        );
+    }
+    out
 }
 
 /// A refusal a replacing client waits out briefly before reporting it.
@@ -3377,27 +3393,15 @@ impl DaemonStore {
             .collect()
     }
 
-    /// `marsh stop --force`: close admission now (no new request or daemon
-    /// work starts), though requests are in flight; they end on their own,
-    /// [`Self::wait_for_requests`]. Refused while shells are attached or
-    /// jobs run, as for `marsh stop`.
+    /// `marsh stop --force`: close admission now (no new request, shell, job,
+    /// or daemon work starts). Running jobs, attached shells, and in-flight
+    /// requests are cancelled and drained by `handle_forced_stop`.
     fn begin_forced_stop(&self) -> Result<RequestAdmission, DaemonError> {
         let mut state = self.lock();
         if state.lifecycle_active {
             return Err(DaemonError::InvalidState(
                 "daemon lifecycle transition is already active".into(),
             ));
-        }
-        let live = state
-            .shells
-            .values()
-            .any(|shell| shell.state == ShellState::Attached)
-            || state
-                .jobs
-                .values()
-                .any(|job| matches!(job.state, JobState::Queued | JobState::Running));
-        if live {
-            return Err(DaemonError::InvalidState(BUSY_LIFECYCLE_MESSAGE.into()));
         }
         state.lifecycle_active = true;
         state.forced_stop = true;
@@ -3416,16 +3420,14 @@ impl DaemonStore {
         self.lock().forced_stop
     }
 
-    /// Wait until no request is in flight, or `deadline`: what is still in
-    /// flight then.
-    fn wait_for_requests(&self, deadline: Instant) -> Vec<String> {
-        loop {
-            let in_flight = self.requests_in_flight();
-            if in_flight.is_empty() || Instant::now() >= deadline {
-                return in_flight;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
+    /// Job IDs of currently live (`Queued` or `Running`) jobs.
+    fn live_job_ids(&self) -> Vec<String> {
+        self.lock()
+            .jobs
+            .values()
+            .filter(|job| matches!(job.state, JobState::Queued | JobState::Running))
+            .map(|job| job.job_id.clone())
+            .collect()
     }
 
     fn begin_lifecycle_request(&self) -> Result<RequestAdmission, DaemonError> {
@@ -3645,25 +3647,24 @@ impl DaemonStore {
         {
             let identity = process_identity(shell.pid, shell.process_started.as_deref());
             lines.push(format!(
-                "a session of pid {} in {} ({})",
+                "session pid {} in {} ({})",
                 shell.pid,
                 shell.project.display(),
                 match identity {
-                    ProcessIdentity::Same =>
-                        "that process is still running: exit it, or `kill` it".to_owned(),
-                    ProcessIdentity::Gone if state.shell_attachments.contains_key(&shell.session_id) =>
-                        "its shell is still being torn down".to_owned(),
-                    ProcessIdentity::Gone =>
-                        "that process is gone; it is usually released within seconds".to_owned(),
-                    ProcessIdentity::Unverified => format!(
-                        "this process cannot be identified: see what runs at that pid with `ps -p {} -o command`",
-                        shell.pid
-                    ),
+                    ProcessIdentity::Same => "running".to_owned(),
+                    ProcessIdentity::Gone
+                        if state.shell_attachments.contains_key(&shell.session_id) =>
+                    {
+                        "still being torn down".to_owned()
+                    }
+                    ProcessIdentity::Gone => "process gone; releasing shortly".to_owned(),
+                    ProcessIdentity::Unverified =>
+                        format!("unknown process; check `ps -p {} -o command`", shell.pid),
                 }
             ));
         }
         for kit in state.starting_kits.values() {
-            lines.push(format!("a start of Kit {} is in progress", kit.command));
+            lines.push(format!("starting Kit {}", kit.command));
         }
         for job in state
             .jobs
@@ -3671,7 +3672,7 @@ impl DaemonStore {
             .filter(|job| matches!(job.state, JobState::Queued | JobState::Running))
         {
             lines.push(format!(
-                "job {} ({}) is running: end it, or stop the client that started it",
+                "job {} ({}) running",
                 &job.job_id[..job.job_id.len().min(8)],
                 job.command
             ));
@@ -3918,18 +3919,27 @@ impl DaemonStore {
     }
 
     /// The jobs recorded on `vm` whose execution may still run although the
-    /// daemon is not running them ([`Self::execution_may_run`]): a restart
-    /// lost them, or their executor could not read their status. Only a
-    /// verification that no container runs there releases the VM.
+    /// daemon is not running them ([`Self::unknown_execution_may_run`]): a
+    /// restart lost them, or their executor could not read their status. Live
+    /// `Queued`/`Running`/`Detached` jobs are excluded because the daemon is
+    /// actively tracking them. Only a verification that no container runs there
+    /// releases the VM.
     #[must_use]
     pub fn jobs_whose_execution_may_run(&self, vm: &str) -> Vec<String> {
         let state = self.lock();
         state
             .jobs
             .values()
-            .filter(|job| Self::recorded_on(job, vm) && Self::execution_may_run(job))
+            .filter(|job| Self::recorded_on(job, vm) && Self::unknown_execution_may_run(job))
             .map(|job| job.job_id.clone())
             .collect()
+    }
+
+    /// Whether any job currently tracked as `Queued`, `Running`, or `Detached`
+    /// is recorded on `vm`.
+    #[must_use]
+    pub fn has_running_job_on(&self, vm: &str) -> bool {
+        Self::job_running_on(&self.lock(), vm)
     }
 
     /// Every VM (worker or VM id) a job whose execution may still run is
@@ -3942,7 +3952,7 @@ impl DaemonStore {
         for job in state
             .jobs
             .values()
-            .filter(|job| Self::execution_may_run(job))
+            .filter(|job| Self::unknown_execution_may_run(job))
         {
             let mut ids = job
                 .worker_id
@@ -3992,10 +4002,9 @@ impl DaemonStore {
                 )));
             }
             if !verified.contains(worker_id)
-                && let Some(job) = state
-                    .jobs
-                    .values()
-                    .find(|job| Self::recorded_on(job, worker_id) && Self::execution_may_run(job))
+                && let Some(job) = state.jobs.values().find(|job| {
+                    Self::recorded_on(job, worker_id) && Self::unknown_execution_may_run(job)
+                })
             {
                 return Err(DaemonError::InvalidState(format!(
                     "worker {worker_id}: job {} may still be running there (its execution is unknown); nothing verified that no container runs on it",
@@ -4020,7 +4029,8 @@ impl DaemonStore {
                 || Self::job_running_on(&state, &worker.vm_id)
                 || (!verified.contains(worker_id)
                     && state.jobs.values().any(|job| {
-                        Self::recorded_on(job, &worker.vm_id) && Self::execution_may_run(job)
+                        Self::recorded_on(job, &worker.vm_id)
+                            && Self::unknown_execution_may_run(job)
                     }))
                 || (!quarantined && !worker.active_container_ids.is_empty())
             {
@@ -4115,6 +4125,15 @@ impl DaemonStore {
             CleanupState::Verified | CleanupState::NotRequired
         );
         !ended
+    }
+
+    /// [`Self::execution_may_run`] excluding jobs the daemon is actively
+    /// tracking (`Queued`, `Running`, `Detached`).
+    fn unknown_execution_may_run(job: &JobReceipt) -> bool {
+        !matches!(
+            job.state,
+            JobState::Queued | JobState::Running | JobState::Detached
+        ) && Self::execution_may_run(job)
     }
 
     /// Whether a job recorded on `vm` is unfinished or its cleanup pending or
@@ -6754,10 +6773,10 @@ impl ConnectionHandler {
                     // (`transient_busy`).
                     let requests = self.store.requests_in_flight();
                     if requests.is_empty() {
-                        format!("{BUSY_BLOCKED}{REQUEST_IN_FLIGHT}")
+                        format!("{BUSY_BLOCKED} {REQUEST_IN_FLIGHT}")
                     } else {
                         format!(
-                            "{BUSY_BLOCKED}{REQUEST_IN_FLIGHT}: {} (`marsh stop --force` cancels the VM creates in flight and stops)",
+                            "{BUSY_BLOCKED} {REQUEST_IN_FLIGHT}: {} (`marsh stop --force` cancels the VM creates in flight and stops)",
                             requests.join(", ")
                         )
                     }
@@ -6846,18 +6865,38 @@ impl ConnectionHandler {
         Ok(())
     }
 
+    /// Cancel every live job tree and detach every attached shell/ACP session
+    /// during `marsh stop --force`. Safe to call repeatedly as jobs unwind.
+    fn cancel_live_work_for_forced_stop(&self) {
+        for job_id in self.store.live_job_ids() {
+            if !self.store.cancel_requested(&job_id) {
+                self.store.cancel_tree(&job_id, true);
+            }
+        }
+        for session_id in self.store.attached_session_ids() {
+            self.acp.detach_shell(&session_id);
+            let _ = self.store.detach_shell(&session_id);
+        }
+    }
+
     /// `marsh stop --force` (`docs/model/KitInstall.tla`, `StopBegin` /
     /// `StopEnd`). Admission is already closed. Every VM create in flight is
-    /// cancelled (a `kit install`'s fails, keeping its intent and record;
-    /// the VM may still land and the next daemon adopts it), the requests in
-    /// flight get a bounded time to end, and then the scope is torn down and
-    /// the daemon stops, as for `marsh stop`. A request that does not end in
+    /// cancelled, every live job tree is cancelled (`INT`, then `KILL` after
+    /// the cancel grace) and attached shells/ACP sessions are detached, and
+    /// then the requests and live jobs get a bounded time to end before the
+    /// scope is torn down and the daemon stops. Anything that does not end in
     /// time leaves everything in place: nothing is torn down under it.
     fn handle_forced_stop(&self, stream: &mut UnixStream) -> Result<(), DaemonError> {
         self.backend.cancel_creates();
-        let in_flight = self
-            .store
-            .wait_for_requests(Instant::now() + self.forced_stop_drain);
+        let deadline = Instant::now() + self.forced_stop_drain;
+        let in_flight = loop {
+            self.cancel_live_work_for_forced_stop();
+            let in_flight = self.store.requests_in_flight();
+            if (in_flight.is_empty() && self.store.can_recover()) || Instant::now() >= deadline {
+                break in_flight;
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
         if !in_flight.is_empty() || !self.store.can_recover() {
             self.backend.resume_creates();
             let blocking = if in_flight.is_empty() {
