@@ -340,7 +340,7 @@ impl StockDaemonBackend {
                         |names| names.iter().cloned().collect::<Vec<_>>().join(", "),
                     );
                     return Err(DaemonError::InvalidState(format!(
-                        "{kit}: job {} may still be running on its VM {name} (marsh lost track of its execution), and marsh could not verify that nothing runs there: {why}; nothing was removed. marsh retires the VM on its own once it verifies that; `marsh stop --force` removes it now, ending whatever still runs there",
+                        "{kit}: kept VM {name} — could not confirm idle ({why})\n  untracked job(s): {}\n  Wait for automatic retirement, or run `marsh stop --force` to remove it now.",
                         jobs.join(", ")
                     )));
                 }

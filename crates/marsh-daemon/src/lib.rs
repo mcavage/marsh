@@ -129,9 +129,10 @@ const BACKGROUND_PASS: &str = "the background Kit pass";
 const SCOPE_LIFECYCLE_REPLY_TIMEOUT: Duration = Duration::from_mins(9);
 const RESIDENT_SHUTDOWN_RETRY_TIMEOUT: Duration = Duration::from_millis(250);
 const RESIDENT_SHUTDOWN_RETRY_INTERVAL: Duration = Duration::from_millis(10);
-const BUSY_LIFECYCLE_MESSAGE: &str = "daemon has active shell sessions or jobs, or unrecovered shell cleanup uncertainty; exit active shells and use host `marsh reset` or `marsh stop` to recover";
+const BUSY_LIFECYCLE_MESSAGE: &str =
+    "daemon has active sessions or jobs; exit them or run `marsh stop --force`";
 /// Start of the busy refusal that names what blocks the daemon.
-const BUSY_BLOCKED: &str = "daemon is busy: ";
+const BUSY_BLOCKED: &str = "daemon is busy:";
 /// What follows [`BUSY_BLOCKED`] when only other requests hold the daemon:
 /// a client waits for them (`transient_busy`).
 const REQUEST_IN_FLIGHT: &str = "a request was still being served";
@@ -170,7 +171,7 @@ fn stock_sbx_removed(path: Option<&Path>) -> bool {
 fn transient_busy(message: &str) -> bool {
     message
         .strip_prefix(BUSY_BLOCKED)
-        .is_some_and(|rest| rest.starts_with(REQUEST_IN_FLIGHT))
+        .is_some_and(|rest| rest.trim_start().starts_with(REQUEST_IN_FLIGHT))
 }
 
 /// `a status request`, for a busy refusal.
@@ -190,10 +191,25 @@ fn request_label(body: &PublicRequest) -> String {
 /// for two (`marsh-sbx`'s `PREPARATION_SBX_TIMEOUT` and `LIFECYCLE_FENCE_WAIT`,
 /// pinned by a test there).
 fn busy_blockers_message(blockers: &[String]) -> String {
-    format!(
-        "{BUSY_BLOCKED}{}; a session whose client is gone is usually released within seconds, but if the stock `sbx` is not responding it can take several minutes (a stock call is cut off after 5 minutes, and a teardown can wait for two: up to about 10; check `sbx ls`); a reset or stop retries once it is",
-        blockers.join("; ")
-    )
+    let mut out = format!("{BUSY_BLOCKED}\n");
+    for blocker in blockers {
+        out.push_str("  - ");
+        out.push_str(blocker);
+        out.push('\n');
+    }
+    let has_gone = blockers
+        .iter()
+        .any(|line| line.contains("still being torn down") || line.contains("process gone"));
+    if has_gone {
+        out.push_str(
+            "Gone sessions usually clear within seconds (up to ~10 min if `sbx` is stuck; check `sbx ls`), or run `marsh stop --force`.",
+        );
+    } else {
+        out.push_str(
+            "Exit those sessions/jobs, or run `marsh stop --force` to cancel them and stop now.",
+        );
+    }
+    out
 }
 
 /// A refusal a replacing client waits out briefly before reporting it.
@@ -3631,25 +3647,24 @@ impl DaemonStore {
         {
             let identity = process_identity(shell.pid, shell.process_started.as_deref());
             lines.push(format!(
-                "a session of pid {} in {} ({})",
+                "session pid {} in {} ({})",
                 shell.pid,
                 shell.project.display(),
                 match identity {
-                    ProcessIdentity::Same =>
-                        "that process is still running: exit it, or `kill` it".to_owned(),
-                    ProcessIdentity::Gone if state.shell_attachments.contains_key(&shell.session_id) =>
-                        "its shell is still being torn down".to_owned(),
-                    ProcessIdentity::Gone =>
-                        "that process is gone; it is usually released within seconds".to_owned(),
-                    ProcessIdentity::Unverified => format!(
-                        "this process cannot be identified: see what runs at that pid with `ps -p {} -o command`",
-                        shell.pid
-                    ),
+                    ProcessIdentity::Same => "running".to_owned(),
+                    ProcessIdentity::Gone
+                        if state.shell_attachments.contains_key(&shell.session_id) =>
+                    {
+                        "still being torn down".to_owned()
+                    }
+                    ProcessIdentity::Gone => "process gone; releasing shortly".to_owned(),
+                    ProcessIdentity::Unverified =>
+                        format!("unknown process; check `ps -p {} -o command`", shell.pid),
                 }
             ));
         }
         for kit in state.starting_kits.values() {
-            lines.push(format!("a start of Kit {} is in progress", kit.command));
+            lines.push(format!("starting Kit {}", kit.command));
         }
         for job in state
             .jobs
@@ -3657,7 +3672,7 @@ impl DaemonStore {
             .filter(|job| matches!(job.state, JobState::Queued | JobState::Running))
         {
             lines.push(format!(
-                "job {} ({}) is running: end it, or stop the client that started it",
+                "job {} ({}) running",
                 &job.job_id[..job.job_id.len().min(8)],
                 job.command
             ));
@@ -6758,10 +6773,10 @@ impl ConnectionHandler {
                     // (`transient_busy`).
                     let requests = self.store.requests_in_flight();
                     if requests.is_empty() {
-                        format!("{BUSY_BLOCKED}{REQUEST_IN_FLIGHT}")
+                        format!("{BUSY_BLOCKED} {REQUEST_IN_FLIGHT}")
                     } else {
                         format!(
-                            "{BUSY_BLOCKED}{REQUEST_IN_FLIGHT}: {} (`marsh stop --force` cancels the VM creates in flight and stops)",
+                            "{BUSY_BLOCKED} {REQUEST_IN_FLIGHT}: {} (`marsh stop --force` cancels the VM creates in flight and stops)",
                             requests.join(", ")
                         )
                     }

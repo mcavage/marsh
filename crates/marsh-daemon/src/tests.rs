@@ -2423,8 +2423,8 @@ fn a_reset_names_what_blocks_it_and_asks_a_gone_clients_jobs_to_end() {
     );
     assert_eq!(departed(&store), Vec::<String>::new());
     let blockers = store.lifecycle_blockers().join("\n");
-    assert!(blockers.contains(&format!("pid {gone_pid}")) && blockers.contains("is gone"));
-    assert!(blockers.contains("/Users/example/live") && blockers.contains("still running"));
+    assert!(blockers.contains(&format!("pid {gone_pid}")) && blockers.contains("process gone"));
+    assert!(blockers.contains("/Users/example/live") && blockers.contains("(running)"));
     assert!(blockers.contains(&gone_job[..8]) && blockers.contains(&live_job[..8]));
 }
 
@@ -2442,10 +2442,7 @@ fn a_gone_clients_session_is_not_promised_a_release_within_seconds() {
     };
     let gone = store.attach_shell(gone_pid, authority("/Users/example/gone", home.path()));
     let blockers = store.lifecycle_blockers();
-    assert!(
-        blockers[0].contains("usually released within seconds"),
-        "{blockers:?}"
-    );
+    assert!(blockers[0].contains("process gone"), "{blockers:?}");
     store
         .lock()
         .shell_attachments
@@ -2457,21 +2454,13 @@ fn a_gone_clients_session_is_not_promised_a_release_within_seconds() {
     );
     let message = busy_blockers_message(&blockers);
     assert!(
-        message.starts_with("daemon is busy: a session of pid "),
+        message.starts_with("daemon is busy:\n  - session pid "),
         "{message}"
     );
-    assert!(
-        message.contains("usually released within seconds"),
-        "{message}"
-    );
-    assert!(message.contains("several minutes"), "{message}");
-    assert!(message.contains("up to about 10"), "{message}");
+    assert!(message.contains("within seconds"), "{message}");
+    assert!(message.contains("~10 min"), "{message}");
     assert!(message.contains("`sbx ls`"), "{message}");
-    assert!(
-        message.ends_with("a reset or stop retries once it is"),
-        "{message}"
-    );
-    assert!(!message.contains("is released within seconds"), "{message}");
+    assert!(message.contains("`marsh stop --force`"), "{message}");
     assert!(busy_lifecycle_refusal(&message));
     assert!(!transient_busy(&message));
 }
@@ -2512,21 +2501,14 @@ fn the_refusal_a_client_gets_for_a_session_being_torn_down_says_it_can_take_minu
         panic!("expected a refusal, got {reply:?}")
     };
     assert!(
-        message.starts_with("daemon is busy: a session of pid "),
+        message.starts_with("daemon is busy:\n  - session pid "),
         "{message}"
     );
     assert!(message.contains("still being torn down"), "{message}");
-    assert!(
-        message.contains("usually released within seconds"),
-        "{message}"
-    );
-    assert!(message.contains("several minutes"), "{message}");
+    assert!(message.contains("within seconds"), "{message}");
+    assert!(message.contains("~10 min"), "{message}");
     assert!(message.contains("`sbx ls`"), "{message}");
-    assert!(
-        message.ends_with("a reset or stop retries once it is"),
-        "{message}"
-    );
-    assert!(!message.contains("is released within seconds"), "{message}");
+    assert!(message.contains("`marsh stop --force`"), "{message}");
     assert!(busy_lifecycle_refusal(&message) && !transient_busy(&message));
 }
 
@@ -2560,7 +2542,7 @@ fn a_pid_is_a_process_only_with_its_start_time() {
     assert_eq!(id(&ours), ProcessIdentity::Unverified);
     assert!(!departed(&store).contains(&ours));
     let blockers = store.lifecycle_blockers().join("\n");
-    assert!(blockers.contains("cannot be identified") && blockers.contains("ps -p"));
+    assert!(blockers.contains("unknown process") && blockers.contains("ps -p"));
     assert!(!blockers.contains("kill"));
 }
 
@@ -4979,7 +4961,7 @@ fn stop_does_not_wait_out_an_attached_session() {
         .to_string();
     task.join().unwrap();
     assert!(started.elapsed() < Duration::from_secs(10), "{refused}");
-    assert!(refused.contains("a session of pid"), "{refused}");
+    assert!(refused.contains("session pid "), "{refused}");
 }
 
 /// The owner unlinks its lock while the stopping client may be between the

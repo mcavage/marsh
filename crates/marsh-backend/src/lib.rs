@@ -5712,7 +5712,7 @@ impl StockDaemonBackend {
                         state: ScopeCleanupState::CleanupUncertain,
                         vm: Some(vm.clone()),
                         detail: Some(format!(
-                            "kept: job {} may still be running there (marsh lost track of its execution), and marsh could not verify that nothing runs: {why}; `marsh stop --force` removes it, ending whatever still runs",
+                            "kept — could not confirm idle ({why}); untracked job(s): {}; run `marsh stop --force` to remove now",
                             jobs.join(", ")
                         )),
                     });
@@ -5754,7 +5754,7 @@ impl StockDaemonBackend {
                     state: ScopeCleanupState::CleanupUncertain,
                     vm: Some(vm.clone()),
                     detail: Some(format!(
-                        "kept: job {} may still be running there (marsh lost track of its execution), and marsh could not verify that nothing runs: {why}; `marsh stop --force` removes it, ending whatever still runs",
+                        "kept — could not confirm idle ({why}); untracked job(s): {}; run `marsh stop --force` to remove now",
                         jobs.join(", ")
                     )),
                 });
