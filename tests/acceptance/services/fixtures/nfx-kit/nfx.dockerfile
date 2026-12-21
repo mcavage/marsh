@@ -7,7 +7,7 @@
 # image-base/). Every image is pinned by digest. No credentials anywhere.
 FROM docker.io/mcavage/marsh-fixture@sha256:f4a162a732ec6a16c99b1dfdf9e925f9f15b1651b6ca6201aecb0fce8dffe7d1 AS fixture
 
-FROM docker:29.9.2-cli@sha256:5e6baf67325a79f64ed3bed6863954d5e05d0f3d4e57cbdb14809346814bbfdb AS docker-plugins
+FROM docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS docker-plugins
 FROM postgres:17@sha256:748a18a54d3842d43bc156f0840d78029b8d349e0feca98c12b9c4ce3404a6b3 AS pg
 FROM node:22-trixie-slim@sha256:be1e2a3dc2c4fd68cdfadad2a696a280e0d2749098bee509230174d72fb768c6 AS node
 
