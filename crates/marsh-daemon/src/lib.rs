@@ -466,15 +466,7 @@ fn preferred_runtime_base(uid: u32, canonical_home: &Path, scope_prefix: &str) -
     #[cfg(target_os = "macos")]
     let candidate = {
         let home = PathBuf::from(std::env::var_os("HOME")?);
-        if !home.is_absolute() {
-            return None;
-        }
-        let caches = home.join("Library").join("Caches");
-        let meta = fs::symlink_metadata(&caches).ok()?;
-        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
-            return None;
-        }
-        caches.join("marsh").join("r")
+        macos_runtime_base(&home, uid)?
     };
     #[cfg(not(target_os = "macos"))]
     let candidate = {
@@ -503,9 +495,59 @@ fn preferred_runtime_base(uid: u32, canonical_home: &Path, scope_prefix: &str) -
     Some(candidate)
 }
 
+#[cfg(target_os = "macos")]
+fn macos_runtime_base(home: &Path, uid: u32) -> Option<PathBuf> {
+    if !home.is_absolute() {
+        return None;
+    }
+    let home_meta = fs::symlink_metadata(home).ok()?;
+    if home_meta.file_type().is_symlink() || !home_meta.is_dir() || home_meta.uid() != uid {
+        return None;
+    }
+    let library = home.join("Library");
+    let caches = library.join("Caches");
+    // Check existing ancestors without requiring `Library/Caches` to already
+    // exist: if an empty HOME (e.g. CI or a fresh user) gains `Library/Caches`
+    // later (such as Apple Python writing bytecode caches),
+    // `EndpointPaths::for_home` must still resolve the same path.
+    for ancestor in [&library, &caches] {
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta)
+                if !meta.file_type().is_symlink()
+                    && meta.is_dir()
+                    && meta.uid() == uid
+                    && meta.mode() & 0o022 == 0 => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            _ => return None,
+        }
+    }
+    Some(caches.join("marsh").join("r"))
+}
+
 pub(crate) fn ensure_runtime_base(base: &Path) -> Result<(), DaemonError> {
-    // On macOS, `base` is `<HOME>/Library/Caches/marsh/r`: ensure the `marsh`
-    // parent exists as an owner-only directory before creating `r`.
+    // On macOS, `base` is `<HOME>/Library/Caches/marsh/r`: ensure any missing
+    // `Library`/`Caches`/`marsh` ancestors exist before creating `r`. Existing
+    // `Library`/`Caches` directories keep their permissions; `marsh` and `r`
+    // are enforced 0700.
+    #[cfg(target_os = "macos")]
+    if let Some(marsh_dir) = base.parent()
+        && marsh_dir.file_name() == Some(OsStr::new("marsh"))
+        && let Some(caches_dir) = marsh_dir.parent()
+        && caches_dir.file_name() == Some(OsStr::new("Caches"))
+        && let Some(library_dir) = caches_dir.parent()
+        && library_dir.file_name() == Some(OsStr::new("Library"))
+    {
+        for ancestor in [library_dir, caches_dir] {
+            if !ancestor.exists() {
+                match fs::DirBuilder::new().mode(0o700).create(ancestor) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            verify_owned_directory(ancestor)?;
+        }
+    }
     if let Some(parent) = base.parent()
         && parent.file_name() == Some(OsStr::new("marsh"))
     {

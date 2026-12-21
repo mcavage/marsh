@@ -1129,6 +1129,18 @@ fn endpoint_prefers_non_tmp_runtime_root_and_respects_socket_limit() {
     assert!(lifecycle.endpoint_alive());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_runtime_base_is_stable_before_and_after_library_caches_exists() {
+    let fake_home = tempfile::tempdir().unwrap();
+    let uid = rustix::process::getuid().as_raw();
+    let before = macos_runtime_base(fake_home.path(), uid).expect("base before Library/Caches");
+    ensure_runtime_base(&before).unwrap();
+    let after = macos_runtime_base(fake_home.path(), uid).expect("base after Library/Caches");
+    assert_eq!(before, after);
+    assert!(before.is_dir());
+}
+
 #[test]
 fn server_exits_cleanly_when_control_socket_is_unlinked_externally() {
     let home = home();
