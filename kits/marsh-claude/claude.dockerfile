@@ -12,13 +12,13 @@
 # the platform binary directly into the layout install.sh would have left.
 FROM dhi.io/node:26-debian13@sha256:87cb15582899ad05dd4b3bccfffbbe6e95df242a97b4df87ffd41c19048633b5 AS base
 
-FROM dhi.io/debian-base:trixie-dev@sha256:c821d6a33d76d26c844209ba38b2e014b8a48224f1511d573639c48f47186d6e AS packages
+FROM dhi.io/debian-base:trixie-dev@sha256:db94913c56edde6384b2a8756ee166ba1e5d3db8c4873826e3d5b828a40bc910 AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
 COPY --from=base /etc/passwd /etc/group /base/etc/
 COPY image-base /tmp/marsh-image-base
 RUN sh /tmp/marsh-image-base/assemble-packages.sh /base /rootfs @kit-vm @userland @devtools ripgrep poppler-utils
 
-FROM dhi.io/debian-base:trixie-dev@sha256:c821d6a33d76d26c844209ba38b2e014b8a48224f1511d573639c48f47186d6e AS download
+FROM dhi.io/debian-base:trixie-dev@sha256:db94913c56edde6384b2a8756ee166ba1e5d3db8c4873826e3d5b828a40bc910 AS download
 ARG CLAUDE_VERSION
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
@@ -43,7 +43,7 @@ RUN case "$TARGETARCH" in \
 # Claude ACP adapter, pinned by package-lock.json. Its Agent SDK carries the
 # matching native Claude Code build, which the adapter drives through
 # claude-cli.sh so the container, not bubblewrap, stays the sandbox.
-FROM dhi.io/node:26-debian13-dev@sha256:2bf05485371c2dc57512ca1d00284f4e1108bc4edda59868469335a295f5c935 AS npm
+FROM dhi.io/node:26-debian13-dev@sha256:1b6b65bfaa2c51adda5bb7d5b0e3eeab794a04c8816185df741363488f2b4c90 AS npm
 WORKDIR /opt/marsh/claude-acp
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
@@ -53,7 +53,7 @@ COPY --chmod=0755 claude-cli.sh /opt/marsh/claude-acp/claude-cli.sh
 
 # Docker Compose plugin, pinned with a SHA-256 (image-base/docker-compose.sh).
 # The image already has the docker CLI (docker-ce-cli from kit-vm.packages).
-FROM dhi.io/debian-base:trixie-dev@sha256:c821d6a33d76d26c844209ba38b2e014b8a48224f1511d573639c48f47186d6e AS compose
+FROM dhi.io/debian-base:trixie-dev@sha256:db94913c56edde6384b2a8756ee166ba1e5d3db8c4873826e3d5b828a40bc910 AS compose
 ARG TARGETARCH
 COPY image-base/docker-compose.sh /tmp/docker-compose.sh
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
