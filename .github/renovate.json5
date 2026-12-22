@@ -142,15 +142,25 @@
       description: "Publisher PyYAML wheels support Python through 3.14; raise with requirements-publish.txt",
       matchManagers: ["github-actions"],
       matchPackageNames: ["actions/python-versions"],
-      matchFileNames: [".github/workflows/ci.yml"],
+      matchFileNames: [".github/workflows/ci.yml", ".github/workflows/macos.yml"],
       allowedVersions: "<3.15",
     },
     {
       description: "CI follows the documented Node 24 toolchain and Renovate's Node engine requirement",
       matchManagers: ["github-actions"],
       matchPackageNames: ["actions/node-versions"],
-      matchFileNames: [".github/workflows/ci.yml"],
+      matchFileNames: [".github/workflows/ci.yml", ".github/workflows/macos.yml"],
       allowedVersions: "<25",
+    },
+    {
+      // GitHub's macos-26 hosted pool repeatedly cancels jobs at 15 minutes
+      // without acquiring a runner; keep macOS jobs on macos-15 until capacity
+      // recovers.
+      description: "Keep GitHub Actions macOS runners on macos-15 while macos-26 is capacity-starved",
+      matchManagers: ["github-actions"],
+      matchDatasources: ["github-runners"],
+      matchPackageNames: ["macos"],
+      enabled: false,
     },
     {
       // ignorePaths alone is not enough: presets set it too. Brush is a patched

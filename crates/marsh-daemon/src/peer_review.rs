@@ -631,7 +631,7 @@ fn parse_table(text: &str) -> Result<TableFile, String> {
 
 /// Ids that are not ordinary chat models, or are moving aliases.
 fn plain_chat_model(id: &str) -> bool {
-    const SKIP: [&str; 14] = [
+    const SKIP: [&str; 16] = [
         "latest",
         "preview",
         "-exp",
@@ -646,6 +646,8 @@ fn plain_chat_model(id: &str) -> bool {
         "computer-use",
         "customtools",
         "translate",
+        "healthcare",
+        "-legal",
     ];
     let id = id.to_ascii_lowercase();
     !SKIP.iter().any(|word| id.contains(word))
@@ -1665,16 +1667,21 @@ mod tests {
             ("claude-haiku-5-5", small, "anthropic"),
             ("gpt-6-luna", small, "openai"),
             ("claude-sonnet-5-5", mid, "anthropic"),
+            ("claude-sonnet-5-6", mid, "anthropic"),
             ("sonnet", mid, "anthropic"),
             ("gpt-6.1-terra", mid, "openai"),
             ("openai/gpt-6.1-terra", mid, "openai"),
             ("us.anthropic.claude-sonnet-5-5-v1:0", mid, "anthropic"),
             ("claude-fable-5-1", large, "anthropic"),
             ("gpt-6-astra", large, "openai"),
+            ("gpt-6.3-astra", large, "openai"),
             ("claude-opus-5-5", large, "anthropic"),
+            ("claude-opus-5-6", large, "anthropic"),
             ("gpt-6.1-sol", large, "openai"),
+            ("gpt-6.2-sol", large, "openai"),
             ("gemini-3.8-flash", small, "google"),
             ("gemini-3.1-pro-preview", mid, "google"),
+            ("gemini-helium", mid, "google"),
             ("gemini-4-hydrogen", mid, "google"),
             ("gemini-4-argon", mid, "google"),
             ("gemini-4-carbon", mid, "google"),
@@ -1684,6 +1691,9 @@ mod tests {
             ("qwen3.8-max", large, "alibaba"),
             ("glm-5.3", mid, "zai"),
             ("kimi-k2.6", mid, "moonshotai"),
+            ("kimi-k3.2-flash", small, "moonshotai"),
+            ("mistral-5-nano", small, "mistral"),
+            ("mistral-5-flash", small, "mistral"),
         ] {
             assert_eq!(
                 class(&table, model),
@@ -1826,9 +1836,9 @@ mod tests {
     /// on them must still pass every test, which is the point of them.
     #[rustfmt::skip]
     const A_REFRESH: [Row; 3] = [
-        ("anthropic", "claude-opus-5-6", "claude-opus", "anthropic", 20.0, "2026-12-20"),
-        ("anthropic", "claude-sonnet-5-6", "claude-sonnet", "anthropic", 10.0, "2027-01-10"),
-        ("openai", "gpt-6.2-sol", "gpt-sol", "openai", 10.0, "2099-01-01"),
+        ("anthropic", "claude-opus-5-7", "claude-opus", "anthropic", 20.0, "2027-01-10"),
+        ("anthropic", "claude-sonnet-5-7", "claude-sonnet", "anthropic", 10.0, "2027-01-20"),
+        ("openai", "gpt-6.3-sol", "gpt-sol", "openai", 10.0, "2099-01-01"),
     ];
 
     /// A newer fable a month on from the snapshot's newest release.
@@ -1916,6 +1926,41 @@ mod tests {
                         "{what}: {vendor} {class:?}: {newest:?} is not one of {named:?}"
                     );
                 }
+            }
+        }
+        let table = ClassTable::builtin();
+        assert_eq!(
+            table.newest("anthropic", ModelClass::Mid).as_deref(),
+            Some("claude-sonnet-5-6")
+        );
+        assert_eq!(
+            table.newest("anthropic", ModelClass::Large).as_deref(),
+            Some("claude-opus-5-6")
+        );
+        assert_eq!(
+            table.newest("openai", ModelClass::Small).as_deref(),
+            Some("gpt-6-luna")
+        );
+        assert_eq!(
+            table.newest("openai", ModelClass::Mid).as_deref(),
+            Some("gpt-6.1-terra")
+        );
+        assert_eq!(
+            table.newest("openai", ModelClass::Large).as_deref(),
+            Some("gpt-6.3-astra")
+        );
+        assert_eq!(
+            table.newest("google", ModelClass::Mid).as_deref(),
+            Some("gemini-helium")
+        );
+        // Domain-vertical variants (healthcare, legal) are never picked over
+        // ordinary chat models.
+        for vendor in ["openai", "zai"] {
+            for choice in table.choices(&[vendor.to_owned()], false) {
+                assert!(
+                    !choice.model.contains("healthcare") && !choice.model.contains("-legal"),
+                    "unexpected vertical model {choice:?}"
+                );
             }
         }
         // The expectation moves with the snapshot: a model added to it is the

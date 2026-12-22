@@ -27,6 +27,7 @@ RELEASES = (
     ("CONTRIBUTING.md", r"(?m)^(\d+\.\d+\.\d+), `cargo-nextest`"),
     ("docs/design/bash-compatibility.md", r"Prerequisites: Rust (\S+),"),
     (".github/workflows/ci.yml", r"rustup toolchain install (\S+) --profile"),
+    (".github/workflows/macos.yml", r"rustup toolchain install (\S+) --profile"),
     (".github/workflows/release.yml", r"rustup toolchain install (\S+) --profile"),
     (".github/workflows/stress.yml", r"rustup toolchain install (\S+) --profile"),
 )

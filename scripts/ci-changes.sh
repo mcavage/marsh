@@ -15,11 +15,15 @@ images="^(kits/marsh-(claude|codex|pi|shell)/|packaging/(shell|shell-image|svc-e
 # Rust tests, real binary callers, and the shell differential harness, plus
 # the files the Rust tests read: every Kit (marsh-contracts), the packaged
 # command tables and the ACP fixture (tests/release/test_ci_changes.py
-# derives that list from the sources). Image inputs select them too: a
+# derives that list from the sources). Image inputs select `code` too: a
 # per-commit run moves a Kit's stable tag only when its CI run passed the Rust
 # lanes on that commit.
 code="^(crates/|Cargo\\.(toml|lock)\$|deny\\.toml\$|rust-toolchain\\.toml\$|vendor/|docs/upstream/|Makefile\$|\\.config/nextest\\.toml\$|tests/mcp/|kits/|packaging/(commands|drive-commands)\\.json\$|tests/acceptance/(onboarding\\.py\$|acp-fixture/|fixture/commands\\.json\$|bash_suites\\.py\$|bash_divergences\\.json\$))|$images"
-host=$code
+# macOS host tests (macos.yml): Rust/host code, Cargo, Brush, and the ACP/MCP/
+# onboarding harnesses that run on macOS. Pure Kit, Dockerfile, and DHI-input
+# bumps skip macOS so Renovate bumps don't burn capacity-constrained macOS
+# runners (Linux already runs the full marsh-contracts suite and ACP smoke).
+host="^(crates/|Cargo\\.(toml|lock)\$|deny\\.toml\$|rust-toolchain\\.toml\$|vendor/|docs/upstream/|Makefile\$|\\.config/nextest\\.toml\$|tests/mcp/|tests/acceptance/(onboarding\\.py\$|acp-fixture/|bash_suites\\.py\$|bash_divergences\\.json\$)|\\.github/workflows/macos\\.yml\$|scripts/ci-changes\\.sh\$)"
 # Tooling tests exercise publisher, acceptance and release scripts without Rust.
 # docs/model/README.md is here too: tests/release/test_model_locations.py checks the
 # README's code-location table against the code, so a code change runs it

@@ -146,6 +146,8 @@ def main(argv=None) -> int:
     parser.add_argument("--attempt", type=int, required=True, help="the attempt that completed")
     parser.add_argument("--max-attempts", type=int, default=3)
     parser.add_argument("--poll", type=float, default=60)
+    parser.add_argument("--rerun-delay", type=float, default=0,
+                        help="seconds to wait before triggering each re-run")
     parser.add_argument("--tries", type=int, default=5, help="tries of a GET that fails transiently")
     parser.add_argument("--retry-delay", type=float, default=5, help="first delay between tries (then x3)")
     parser.add_argument("--apply", action="store_true")
@@ -173,6 +175,13 @@ def main(argv=None) -> int:
             if not args.apply:
                 print(f"{label}: would re-run its failed jobs (dry run)")
                 return 0
+            if args.rerun_delay > 0:
+                print(f"{label}: waiting {args.rerun_delay:g}s before re-running")
+                time.sleep(args.rerun_delay)
+                run = hub.run(args.run)
+                if run["run_attempt"] != attempt:
+                    print(f"{label}: attempt {run['run_attempt']} is newer; leaving it")
+                    return 0
             try:
                 hub.rerun_failed(args.run)
             except ApiError as error:

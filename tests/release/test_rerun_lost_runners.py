@@ -120,10 +120,11 @@ class RerunLostRunners(unittest.TestCase):
     def test_a_lost_macos_runner_is_re_run_and_waited_for(self):
         FakeGitHub.attempts = [ci_attempt(lost("macOS arm64 (MCP and ACP tests)"))]
         FakeGitHub.pending = [ci_attempt(job("macOS arm64 (MCP and ACP tests)", "success"))]
-        result = self.run_script("--apply")
+        result = self.run_script("--apply", "--rerun-delay", "0.01")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(FakeGitHub.reruns, 1)
         self.assertIn("no hosted runner took: macOS arm64 (MCP and ACP tests)", result.stdout)
+        self.assertIn("waiting 0.01s before re-running", result.stdout)
         self.assertIn("attempt 2: completed success; nothing to do", result.stdout)
 
     def test_a_release_whose_host_job_is_lost_twice_is_re_run_twice_then_left(self):

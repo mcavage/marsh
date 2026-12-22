@@ -105,28 +105,31 @@ removes its VMs, only by the recorded VM name and UUID
 
 CI splits `make test` into its pieces (`make lint`, `test-unit`,
 `test-callers`, `test-bash`, `test-entrypoints`, `test-tools`, `test-model`)
-and runs them as parallel jobs; `CI passed` is the one required check. A pull
+and runs them as parallel Linux jobs; `CI passed` is the one required check. A pull
 request and a push to main run only the lanes their changed files need
 (`scripts/ci-changes.sh`). Documentation runs the docs/link checks; image inputs
-run image builds, tooling tests and the Rust lanes (the Rust tests check the
+run image builds, tooling tests and the Linux Rust lanes (the Rust tests check the
 Kits, and a Kit moves to stable only after they pass on its commit); Rust
-changes run the Linux and macOS code lanes. Linux runs the full workspace and Bash differential
-tests (against GNU Bash 5.3). macOS PR jobs split the host tests between two
-runners; selected macOS jobs on main also run the platform-neutral workspace
-tests and tooling self-tests. Manual CI runs check everything, and so does the run release.yml
-makes on the commit it is about to build (below). A push to `main` runs only
+changes run Linux CI and the separate [macos.yml](.github/workflows/macos.yml)
+workflow. Linux runs the full workspace and Bash differential
+tests (against GNU Bash 5.3). [macos.yml](.github/workflows/macos.yml) runs
+macOS clippy, host tests, callers, and entrypoints on one runner (plus the
+platform-neutral workspace tests and tooling self-tests on main) outside the
+required `CI passed` gate so GitHub's hosted macOS arm64 runner shortage does
+not block merges or Kit/DHI Renovate bumps. Manual CI runs check everything,
+and [release.yml](.github/workflows/release.yml) calls both `ci.yml` (`all: true`)
+and `macos.yml` on the exact commit it is about to build before publishing any
+nightly, rehearsal, or stable release. A push to `main` runs only
 the lanes its diff selects, so "CI passed" on a `main` commit does not mean
-`make test` passed on it. Stable, nightly and rehearsal builds re-run every
-lane on the commit they build (a nightly still picks its commit from push CI);
-per-commit Kit images follow the push run, and move a Kit's stable tag only
-when that run passed the Rust lanes.
+`make test` passed on it. Per-commit Kit images follow the push run, and move a Kit's stable tag only
+when that run passed the Linux Rust lanes.
 
 When GitHub has no macOS arm64 runner, a queued macOS job is cancelled after
 about 15 minutes with no runner ("The job was not acquired by Runner of type
-hosted even after multiple attempts"), which fails `CI passed` or a release's
-`host` job. [rerun-lost-runners.yml](.github/workflows/rerun-lost-runners.yml)
-re-runs the failed jobs of a CI or Release run that failed only that way, up
-to attempt 3; a run that still has no runner then needs
+hosted even after multiple attempts"), which fails a `macOS` run or a release's
+`macos` / `host` job. [rerun-lost-runners.yml](.github/workflows/rerun-lost-runners.yml)
+re-runs the failed jobs of a CI, macOS, or Release run that failed only that way, after
+a short pause and up to attempt 5; a run that still has no runner then needs
 `gh run rerun --failed` by hand. It never re-runs a failed, timed-out or
 user-cancelled job, and leaves a run GitHub refuses to re-run (say you re-ran
 it first). Waiting is best effort: the watching job stops after 360 minutes,

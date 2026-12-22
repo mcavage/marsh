@@ -72,20 +72,24 @@ class CiChanges(unittest.TestCase):
         self.check([".github/workflows/model.yml"], "tools", "model")
 
     def test_image_updates_also_run_the_rust_lanes_but_not_the_model(self):
-        # A per-commit run promotes a Kit only if its CI run passed the Rust
-        # lanes (release.yml), so every image input selects them.
+        # A per-commit run promotes a Kit only if its CI run passed the Linux
+        # Rust lanes (release.yml), so every image input selects `code`, while
+        # pure Kit/DHI/packaging inputs skip macOS (`host`) to avoid burning
+        # scarce macOS runners on Renovate bumps.
         for path in ("packaging/shell/Dockerfile", "tests/acceptance/fixture/fixture.dockerfile",
                      "packaging/image-base/docker-compose.sh", "packaging/dhi-notices/x",
                      "packaging/notice-overrides/x", "packaging/agents.json", "scripts/publish-kits.py",
-                     "scripts/requirements-publish.txt", "tests/acceptance/acp-fixture/agent.mjs"):
-            self.check([path], "code", "host", "tools", "images")
+                     "scripts/requirements-publish.txt"):
+            self.check([path], "code", "tools", "images")
+        # ACP fixture is read by marsh-acp host tests too.
+        self.check(["tests/acceptance/acp-fixture/agent.mjs"], "code", "host", "tools", "images")
         self.check(["scripts/third-party-notices.py"], "tools")
 
     def test_services_engine_inputs_build_the_engine_image(self):
-        # Image inputs also run the Rust lanes
+        # Image inputs also run the Linux Rust lanes
         # (test_image_updates_also_run_the_rust_lanes_but_not_the_model).
         for path in ("packaging/svc-engine/Dockerfile", "scripts/prepare-svc-engine-image.py"):
-            self.check([path], "code", "host", "tools", "images")
+            self.check([path], "code", "tools", "images")
         workflow = (SCRIPT.parents[1] / ".github/workflows/ci.yml").read_text()
         job = re.search(r"(?ms)^  images:\n(.*?)(?=^  \S)", workflow)
         self.assertIsNotNone(job, "ci.yml has no images job")
@@ -94,15 +98,14 @@ class CiChanges(unittest.TestCase):
 
     def test_kit_and_command_inputs_the_rust_tests_read_run_the_rust_lanes(self):
         # marsh-contracts reads every Kit file and the packaged command
-        # tables; marsh-acp reads the ACP fixture. A Renovate bump of one of
-        # them must not report "CI passed" without those tests.
+        # tables (tested on Linux `code`, excluded from `TEST_SCOPE=host`);
+        # marsh-acp reads the ACP fixture (tested on both Linux and macOS).
         for path in ("kits/marsh-claude/claude.yaml", "kits/marsh-pi/package-lock.json",
-                     "tests/acceptance/acp-fixture/acp-fixture.dockerfile"):
-            self.check([path], "code", "host", "tools", "images")
-        self.check(["kits/marsh-tools/Dockerfile"], "code", "host", "tools")
-        for path in ("packaging/commands.json", "tests/acceptance/fixture/commands.json"):
-            self.check([path], "code", "host", "tools", "images")
-        self.check(["packaging/drive-commands.json"], "code", "host", "tools")
+                     "packaging/commands.json", "tests/acceptance/fixture/commands.json"):
+            self.check([path], "code", "tools", "images")
+        self.check(["tests/acceptance/acp-fixture/acp-fixture.dockerfile"], "code", "host", "tools", "images")
+        self.check(["kits/marsh-tools/Dockerfile"], "code", "tools")
+        self.check(["packaging/drive-commands.json"], "code", "tools")
 
     def test_every_file_a_rust_test_reads_runs_the_rust_lanes(self):
         inputs = rust_test_inputs()
@@ -110,13 +113,19 @@ class CiChanges(unittest.TestCase):
         for path in ("packaging/commands.json", "tests/acceptance/acp-fixture/host.py",
                      "tests/acceptance/acp-fixture/agent.mjs", "kits/marsh-claude/claude.yaml"):
             self.assertIn(path, inputs)
-        missed = {}
+        missed_code = {}
+        missed_host = {}
+        host_excluded = ("crates/marsh-contracts/", "crates/marsh-worker/")
         for path, reader in inputs.items():
             lanes = classify(path)
-            if lanes["code"] != "true" or lanes["host"] != "true":
-                missed[path] = reader
-        self.assertEqual(missed, {}, "files read by Rust sources that do not select the Rust lanes "
+            if lanes["code"] != "true":
+                missed_code[path] = reader
+            if not reader.startswith(host_excluded) and lanes["host"] != "true":
+                missed_host[path] = reader
+        self.assertEqual(missed_code, {}, "files read by Rust sources that do not select `code` "
                          "(add them to code= in scripts/ci-changes.sh)")
+        self.assertEqual(missed_host, {}, "files read by host Rust sources that do not select `host` "
+                         "(add them to host= in scripts/ci-changes.sh)")
 
     def test_rust_and_real_binary_callers_run_both_platforms(self):
         for path in ("crates/marsh-sbx/src/lib.rs", "Cargo.lock", "Cargo.toml", "deny.toml", "rust-toolchain.toml",
@@ -130,7 +139,8 @@ class CiChanges(unittest.TestCase):
         self.check(["tests/release/test_site.py", "tests/acceptance/test_image_preparation.py"], "tools")
 
     def test_ci_itself_runs_every_lane(self):
-        self.check([".github/workflows/ci.yml"], *LANES)
+        self.check([".github/workflows/ci.yml"], "code", "tools", "model", "images", "renovate")
+        self.check([".github/workflows/macos.yml"], "host", "tools")
         self.check(["scripts/ci-changes.sh"], *LANES)
 
     def test_combined_changes_run_the_union_of_lanes(self):

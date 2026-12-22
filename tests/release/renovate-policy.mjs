@@ -46,6 +46,38 @@ for (const dep of nodeDependencies) {
   assert.ok(versions.matches('24.22.2', nodePolicy.allowedVersions), 'Node 24 must remain eligible');
   assert.ok(!versions.matches('26.0.0', nodePolicy.allowedVersions), 'Node 26 requires a coordinated toolchain migration');
 }
+for (const workflowFile of ['.github/workflows/ci.yml', '.github/workflows/macos.yml']) {
+  const workflowExtracted = await extractPackageFile(readFileSync(workflowFile, 'utf8'), workflowFile);
+  const py = workflowExtracted.deps.find(dep => dep.depName === 'python');
+  assert.ok(py, `Renovate must find the publisher Python interpreter in ${workflowFile}`);
+  const pyPolicy = await applyPackageRules({ ...py, manager: 'github-actions', packageFile: workflowFile, packageRules: config.packageRules });
+  assert.ok(pyPolicy.allowedVersions, `Publisher Python in ${workflowFile} must have a compatibility constraint`);
+  assert.ok(versions.subset(py.currentValue, pyPolicy.allowedVersions), `Configured publisher Python in ${workflowFile} must satisfy its constraint`);
+  assert.ok(!versions.matches('3.15.0', pyPolicy.allowedVersions), `Python 3.15 must remain excluded in ${workflowFile}`);
+  const nodes = workflowExtracted.deps.filter(dep => dep.depName === 'node' && dep.depType === 'uses-with');
+  assert.ok(nodes.length, `Renovate must find the CI Node interpreters in ${workflowFile}`);
+  for (const dep of nodes) {
+    const nodePolicy = await applyPackageRules({ ...dep, manager: 'github-actions', packageFile: workflowFile, packageRules: config.packageRules });
+    assert.ok(nodePolicy.allowedVersions, `CI Node in ${workflowFile} must have a compatibility constraint`);
+    assert.ok(versions.subset(dep.currentValue, nodePolicy.allowedVersions), `Configured CI Node in ${workflowFile} must satisfy its constraint`);
+    assert.ok(!versions.matches('26.0.0', nodePolicy.allowedVersions), `Node 26 must remain excluded in ${workflowFile}`);
+  }
+}
+assert.equal(
+  extracted.deps.filter(dep => dep.depName === 'macos' && dep.datasource === 'github-runners').length,
+  0,
+  'ci.yml must stay Linux-only (macOS jobs live in macos.yml)',
+);
+for (const workflowFile of ['.github/workflows/macos.yml', '.github/workflows/release.yml']) {
+  const workflowExtracted = await extractPackageFile(readFileSync(workflowFile, 'utf8'), workflowFile);
+  const macosRunners = workflowExtracted.deps.filter(dep => dep.depName === 'macos' && dep.datasource === 'github-runners');
+  assert.ok(macosRunners.length, `Renovate must find the macOS runners in ${workflowFile}`);
+  for (const dep of macosRunners) {
+    assert.equal(dep.currentValue, '15', `${workflowFile} macOS runners must stay on macos-15 while macos-26 is capacity-starved`);
+    const macosPolicy = await applyPackageRules({ ...dep, packageName: dep.packageName ?? dep.depName, manager: 'github-actions', packageFile: workflowFile, packageRules: config.packageRules });
+    assert.equal(macosPolicy.enabled, false, `Renovate must not bump macos-15 back to capacity-starved macos-26 in ${workflowFile}`);
+  }
+}
 // The shell image's interpreter and library packages have exact-version
 // dependencies. Verify that Renovate sees every pin and groups them with the
 // base-image update, rather than proposing incompatible pieces separately.
