@@ -13,7 +13,7 @@ name: Re-run lost runners
 # passes the script only the run's id and attempt number.
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: [CI, Release]
+    workflows: [CI, macOS, Release]
     types: [completed]
 permissions: {}
 concurrency:

@@ -132,6 +132,12 @@ class ReleaseGate(unittest.TestCase):
         self.assertEqual(needs(job), ["version"])
         for stages in ("all", "images", "none"):
             self.assertEqual(evaluate(job["if"], {"needs.version.outputs.stages": stages}), stages == "all")
+        macos = self.jobs["macos"]
+        self.assertEqual(macos["uses"], "./.github/workflows/macos.yml")
+        self.assertEqual(macos["with"]["ref"], "${{ needs.version.outputs.sha }}")
+        self.assertEqual(needs(macos), ["version"])
+        for stages in ("all", "images", "none"):
+            self.assertEqual(evaluate(macos["if"], {"needs.version.outputs.stages": stages}), stages == "all")
 
     def test_nothing_is_built_or_published_before_ci_passes(self):
         def upstream(name, seen=None):
@@ -142,8 +148,9 @@ class ReleaseGate(unittest.TestCase):
                     upstream(parent, seen)
             return seen
         for name in self.jobs:
-            if name not in ("version", "ci"):
+            if name not in ("version", "ci", "macos"):
                 self.assertIn("ci", upstream(name), f"release.yml job {name} does not wait for the ci job")
+                self.assertIn("macos", upstream(name), f"release.yml job {name} does not wait for the macos job")
 
     def test_no_build_job_condition_runs_past_a_failed_ci(self):
         # GitHub adds success() to a condition without a status function, so
@@ -161,12 +168,13 @@ class ReleaseGate(unittest.TestCase):
         condition = self.jobs["images"]["if"]
         for stages in ("all", "images", "none"):
             for ci in ("success", "skipped", "failure", "cancelled"):
-                context = {"needs.version.result": "success", "needs.version.outputs.stages": stages,
-                           "needs.ci.result": ci}
-                expected = (stages, ci) in {("all", "success"), ("images", "skipped")}
-                self.assertEqual(evaluate(condition, context), expected, context)
+                for macos in ("success", "skipped", "failure", "cancelled"):
+                    context = {"needs.version.result": "success", "needs.version.outputs.stages": stages,
+                               "needs.ci.result": ci, "needs.macos.result": macos}
+                    expected = (stages, ci, macos) in {("all", "success", "success"), ("images", "skipped", "skipped")}
+                    self.assertEqual(evaluate(condition, context), expected, context)
         self.assertFalse(evaluate(condition, {"needs.version.result": "skipped", "needs.version.outputs.stages": "",
-                                              "needs.ci.result": "skipped"}))
+                                              "needs.ci.result": "skipped", "needs.macos.result": "skipped"}))
 
     def test_stable_tags_share_one_queue_that_keeps_every_pending_run(self):
         concurrency = self.release["concurrency"]
@@ -221,7 +229,7 @@ class ReleaseGate(unittest.TestCase):
         step = next(step for step in self.jobs["version"]["steps"] if step.get("id") == "v")["run"]
         listed = re.search(r"rust_lanes=\$'([^']*)'", step).group(1).split("\\n")
         self.assertEqual(sorted(listed), RUST_LANES)
-        self.assertGreaterEqual(len(RUST_LANES), 6)
+        self.assertGreaterEqual(len(RUST_LANES), 5)
 
     def test_every_pushed_kit_passes_its_acp_smoke_before_any_version_or_latest_tag(self):
         names = [step.get("name") for step in self.jobs["images"]["steps"]]
@@ -406,7 +414,8 @@ class LostRunners(unittest.TestCase):
 
     def test_it_follows_ci_and_release_by_their_names(self):
         trigger = self.workflow["on"]["workflow_run"]
-        self.assertEqual(sorted(trigger["workflows"]), sorted([load("ci.yml")["name"], load("release.yml")["name"]]))
+        self.assertEqual(sorted(trigger["workflows"]),
+                         sorted([load("ci.yml")["name"], load("macos.yml")["name"], load("release.yml")["name"]]))
         self.assertEqual(trigger["types"], ["completed"])
         self.assertEqual(list(self.workflow["on"]), ["workflow_run"])
 

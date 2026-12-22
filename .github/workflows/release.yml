@@ -156,7 +156,7 @@ jobs:
           stages=all
           # The CI jobs that run the Rust tests, by name (ci.yml). A push run
           # selects lanes from its own diff, so it may have skipped them.
-          rust_lanes=$'Lint (fmt, clippy; Linux)\nLinux arm64 (workspace tests)\nLinux arm64 (binary callers, entrypoints)\nLinux arm64 (Bash differential suites)\nmacOS arm64 (clippy, host tests, callers, entrypoints)\nDependency policy (cargo-deny)'
+          rust_lanes=$'Lint (fmt, clippy; Linux)\nLinux arm64 (workspace tests)\nLinux arm64 (binary callers, entrypoints)\nLinux arm64 (Bash differential suites)\nDependency policy (cargo-deny)'
           rust_lanes_passed=false
           if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
             # Follow CI's image selection, including its conservative fallback.
@@ -272,8 +272,17 @@ jobs:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_READ_TOKEN: ${{ secrets.DOCKERHUB_READ_TOKEN }}
 
+  macos:
+    needs: version
+    if: needs.version.outputs.stages == 'all'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/macos.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ needs.version.outputs.sha }}
+
   guest:
-    needs: [version, ci]
+    needs: [version, ci, macos]
     if: needs.version.outputs.stages == 'all'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 60
@@ -302,11 +311,11 @@ jobs:
   # A skipped ci job would skip this job too unless the condition says
   # otherwise: only a per-commit run (stages images) may go without it.
   images:
-    needs: [version, ci]
+    needs: [version, ci, macos]
     if: >-
       !cancelled() && needs.version.result == 'success' &&
-      (needs.ci.result == 'success' && needs.version.outputs.stages == 'all' ||
-       needs.ci.result == 'skipped' && needs.version.outputs.stages == 'images')
+      (needs.ci.result == 'success' && needs.macos.result == 'success' && needs.version.outputs.stages == 'all' ||
+       needs.ci.result == 'skipped' && needs.macos.result == 'skipped' && needs.version.outputs.stages == 'images')
     # The push token is a release-environment secret (main and v* tags only).
     environment: release
     concurrency:

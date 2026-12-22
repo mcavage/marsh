@@ -1,0 +1,162 @@
+name: macOS
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # release.yml runs this on the commit it is about to build.
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to check out in every job (default the caller's).
+        type: string
+        default: ''
+permissions:
+  contents: read
+# Every commit on main gets its own run; a newer push cancels a superseded
+# pull request run. A call from release.yml takes its own group per release
+# run so it never queues behind or replaces a push run.
+concurrency:
+  group: macos-${{ inputs.ref && format('release-{0}', github.run_id) || (github.event_name == 'pull_request' && github.ref || github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+# macOS arm64 checks (clippy for cfg(target_os = "macos"), host workspace
+# tests, MCP/ACP callers, entrypoints, and tooling self-tests on main).
+# Kept in its own workflow outside ci.yml's required "CI passed" gate while
+# GitHub's hosted macOS arm64 pool suffers prolonged runner-acquisition
+# cancellations: Linux CI still gates every PR and Renovate bump, this
+# workflow runs on host-code changes (skipping Kit/DHI-only bumps via
+# scripts/ci-changes.sh), rerun-lost-runners.yml retries lost runners, and
+# release.yml still requires this workflow to pass before building or
+# publishing a release.
+jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      host: ${{ steps.classify.outputs.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Classify the changed files
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = workflow_call ] || [ "$EVENT_NAME" = workflow_dispatch ]; then
+            sh scripts/ci-changes.sh </dev/null | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT_NAME" = pull_request ]; then
+            git diff --name-only "origin/$BASE_REF...HEAD" | sh scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            git diff --name-only "$BEFORE" HEAD | sh scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+          else
+            sh scripts/ci-changes.sh </dev/null | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  macos:
+    # clippy sees the cfg(target_os = "macos") code only here. Hosted macOS
+    # arm64 runners are capacity-constrained, so all macOS checks share one job
+    # to halve runner-acquisition failures and avoid repeating setup/build work.
+    name: macOS arm64 (clippy, host tests, callers, entrypoints)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.host == 'true') }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+      - name: Cache sccache binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/sccache
+          key: sccache-tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/macos.yml') }}
+          restore-keys: sccache-tool-${{ runner.os }}-${{ runner.arch }}-
+      - name: Compiler cache (content-addressed, reusable across source changes)
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+      - name: Start sccache server (fall back to uncached rustc if unavailable)
+        run: |
+          if sccache --start-server || (sleep 2 && sccache --start-server); then
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          else
+            echo "::warning::sccache failed to start; building without sccache"
+          fi
+      # The differential-test oracle is GNU Bash 5.3; the runner has only
+      # /bin/bash 3.2.
+      - name: GNU Bash 5.3 (test oracle)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          brew install bash || (sleep 5 && brew install bash)
+          # shellcheck disable=SC2016 # expanded by the new bash
+          "$(brew --prefix)/bin/bash" -c '[ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" -ge 53 ]'
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      - name: cargo-nextest
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/nextest.tgz" https://get.nexte.st/0.9.148/mac
+          echo "6c23b7fb4ca82c571fc8dfedbab45bfa773d45918f933170c85d21cd7f4b852b  $RUNNER_TEMP/nextest.tgz" | shasum -a 256 -c
+          tar -xzf "$RUNNER_TEMP/nextest.tgz" -C "$HOME/.cargo/bin"
+      # Built dependencies and the registry, restored from main's last run
+      # (a pull request only restores). Workspace crates always rebuild;
+      # sccache supplies the unchanged ones.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: 'false'
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Tool versions
+        run: |
+          cargo --version
+          python3 --version
+          /usr/bin/python3 --version
+          node --version
+          bash --version | head -1
+          sysctl -n hw.ncpu
+      - name: make lint
+        run: make lint
+      # Host tests use fake sbx executables and temporary homes; none needs
+      # Docker Sandboxes or credentials. A pull request skips the
+      # platform-neutral crates Linux runs (Makefile TEST_SCOPE).
+      - name: make test-unit (host workspace tests, doctests)
+        env:
+          TEST_SCOPE: ${{ github.event_name == 'pull_request' && 'host' || 'all' }}
+        run: make test-unit NEXTEST_PROFILE=ci TEST_SCOPE="$TEST_SCOPE"
+      - name: make test-callers (MCP load and ACP callers)
+        run: make test-callers NEXTEST_PROFILE=ci
+      - name: make test-entrypoints (onboarding, MCP protocol callers)
+        run: make test-entrypoints
+      # On main and releases, the tooling self-tests run on macOS too:
+      # make regress and its harness run on a Mac.
+      - id: publisher-python
+        if: github.event_name != 'pull_request'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          update-environment: false
+      - name: make test-tools (publisher, tool self-tests)
+        if: github.event_name != 'pull_request'
+        run: make test-tools PUBLISHER_PYTHON="${{ steps.publisher-python.outputs.python-path }}"

@@ -142,14 +142,14 @@
       description: "Publisher PyYAML wheels support Python through 3.14; raise with requirements-publish.txt",
       matchManagers: ["github-actions"],
       matchPackageNames: ["actions/python-versions"],
-      matchFileNames: [".github/workflows/ci.yml"],
+      matchFileNames: [".github/workflows/ci.yml", ".github/workflows/macos.yml"],
       allowedVersions: "<3.15",
     },
     {
       description: "CI follows the documented Node 24 toolchain and Renovate's Node engine requirement",
       matchManagers: ["github-actions"],
       matchPackageNames: ["actions/node-versions"],
-      matchFileNames: [".github/workflows/ci.yml"],
+      matchFileNames: [".github/workflows/ci.yml", ".github/workflows/macos.yml"],
       allowedVersions: "<25",
     },
     {
