@@ -111,8 +111,8 @@ request and a push to main run only the lanes their changed files need
 run image builds, tooling tests and the Rust lanes (the Rust tests check the
 Kits, and a Kit moves to stable only after they pass on its commit); Rust
 changes run the Linux and macOS code lanes. Linux runs the full workspace and Bash differential
-tests (against GNU Bash 5.3). macOS PR jobs split the host tests between two
-runners; selected macOS jobs on main also run the platform-neutral workspace
+tests (against GNU Bash 5.3). macOS PR jobs run the host tests, callers, and
+entrypoints on one runner; on main that job also runs the platform-neutral workspace
 tests and tooling self-tests. Manual CI runs check everything, and so does the run release.yml
 makes on the commit it is about to build (below). A push to `main` runs only
 the lanes its diff selects, so "CI passed" on a `main` commit does not mean

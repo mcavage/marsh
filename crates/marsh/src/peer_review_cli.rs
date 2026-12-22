@@ -522,7 +522,7 @@ mod tests {
             .filter_map(|row| Some((row[1].as_str()?, row[6].as_str()?)))
             .filter(|(id, _)| id.contains("-terra"))
             .filter(|(id, _)| {
-                !["codex", "preview", "latest"]
+                !["codex", "preview", "latest", "healthcare"]
                     .iter()
                     .any(|w| id.contains(w))
             })
