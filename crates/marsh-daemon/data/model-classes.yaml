@@ -93,6 +93,7 @@ rules:
   - {match: "gemma-*", class: small, vendor: google}
   - {match: "gemini-*flash*", class: small, vendor: google}
   - {match: "gemini-*pro*", class: mid, vendor: google}
+  - {match: "gemini-*helium*", class: mid, vendor: google}
   - {match: "gemini-*hydrogen*", class: mid, vendor: google}
   - {match: "gemini-*carbon*", class: mid, vendor: google}
   - {match: "gemini-*argon*", class: mid, vendor: google}
@@ -110,6 +111,7 @@ rules:
   - {match: "qwen*", class: mid, vendor: alibaba}
 
   # Moonshot Kimi
+  - {match: "kimi-*flash*", class: small, vendor: moonshotai}
   - {match: "kimi-k3*", class: large, vendor: moonshotai}
   - {match: "kimi-*", class: mid, vendor: moonshotai}
 
@@ -124,6 +126,8 @@ rules:
 
   # Mistral
   - {match: "ministral*", class: small, vendor: mistral}
+  - {match: "mistral-*nano*", class: small, vendor: mistral}
+  - {match: "mistral-*flash*", class: small, vendor: mistral}
   - {match: "mistral-small*", class: small, vendor: mistral}
   - {match: "mistral-medium*", class: mid, vendor: mistral}
   - {match: "devstral*", class: mid, vendor: mistral}
