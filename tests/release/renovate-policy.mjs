@@ -46,6 +46,16 @@ for (const dep of nodeDependencies) {
   assert.ok(versions.matches('24.22.2', nodePolicy.allowedVersions), 'Node 24 must remain eligible');
   assert.ok(!versions.matches('26.0.0', nodePolicy.allowedVersions), 'Node 26 requires a coordinated toolchain migration');
 }
+for (const workflowFile of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) {
+  const workflowExtracted = await extractPackageFile(readFileSync(workflowFile, 'utf8'), workflowFile);
+  const macosRunners = workflowExtracted.deps.filter(dep => dep.depName === 'macos' && dep.datasource === 'github-runners');
+  assert.ok(macosRunners.length, `Renovate must find the macOS runners in ${workflowFile}`);
+  for (const dep of macosRunners) {
+    assert.equal(dep.currentValue, '15', `${workflowFile} macOS runners must stay on macos-15 while macos-26 is capacity-starved`);
+    const macosPolicy = await applyPackageRules({ ...dep, packageName: dep.packageName ?? dep.depName, manager: 'github-actions', packageFile: workflowFile, packageRules: config.packageRules });
+    assert.equal(macosPolicy.enabled, false, `Renovate must not bump macos-15 back to capacity-starved macos-26 in ${workflowFile}`);
+  }
+}
 // The shell image's interpreter and library packages have exact-version
 // dependencies. Verify that Renovate sees every pin and groups them with the
 // base-image update, rather than proposing incompatible pieces separately.

@@ -125,8 +125,8 @@ When GitHub has no macOS arm64 runner, a queued macOS job is cancelled after
 about 15 minutes with no runner ("The job was not acquired by Runner of type
 hosted even after multiple attempts"), which fails `CI passed` or a release's
 `host` job. [rerun-lost-runners.yml](.github/workflows/rerun-lost-runners.yml)
-re-runs the failed jobs of a CI or Release run that failed only that way, up
-to attempt 3; a run that still has no runner then needs
+re-runs the failed jobs of a CI or Release run that failed only that way, after
+a short pause and up to attempt 5; a run that still has no runner then needs
 `gh run rerun --failed` by hand. It never re-runs a failed, timed-out or
 user-cancelled job, and leaves a run GitHub refuses to re-run (say you re-ran
 it first). Waiting is best effort: the watching job stops after 360 minutes,

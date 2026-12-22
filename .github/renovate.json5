@@ -153,6 +153,16 @@
       allowedVersions: "<25",
     },
     {
+      // GitHub's macos-26 hosted pool repeatedly cancels jobs at 15 minutes
+      // without acquiring a runner; keep macOS jobs on macos-15 until capacity
+      // recovers.
+      description: "Keep GitHub Actions macOS runners on macos-15 while macos-26 is capacity-starved",
+      matchManagers: ["github-actions"],
+      matchDatasources: ["github-runners"],
+      matchPackageNames: ["macos"],
+      enabled: false,
+    },
+    {
       // ignorePaths alone is not enough: presets set it too. Brush is a patched
       // vendored snapshot (docs/upstream/brush), and the notices archive holds
       // verbatim upstream files (Codex's Cargo.toml, workflows) as evidence.

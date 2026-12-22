@@ -410,14 +410,14 @@ class LostRunners(unittest.TestCase):
         self.assertEqual(trigger["types"], ["completed"])
         self.assertEqual(list(self.workflow["on"]), ["workflow_run"])
 
-    def test_only_a_failed_same_repository_run_before_its_third_attempt_is_looked_at(self):
+    def test_only_a_failed_same_repository_run_before_its_fifth_attempt_is_looked_at(self):
         condition = self.job["if"]
         base = {"github.event.workflow_run.conclusion": "failure", "github.event.workflow_run.run_attempt": 1,
                 "github.event.workflow_run.head_repository.full_name": "mcavage/marsh",
                 "github.repository": "mcavage/marsh"}
         self.assertTrue(evaluate(condition, base))
-        self.assertTrue(evaluate(condition, {**base, "github.event.workflow_run.run_attempt": 2}))
-        for change in ({"github.event.workflow_run.run_attempt": 3},
+        self.assertTrue(evaluate(condition, {**base, "github.event.workflow_run.run_attempt": 4}))
+        for change in ({"github.event.workflow_run.run_attempt": 5},
                        {"github.event.workflow_run.conclusion": "cancelled"},
                        {"github.event.workflow_run.conclusion": "success"},
                        {"github.event.workflow_run.head_repository.full_name": "fork/marsh"}):
@@ -435,8 +435,8 @@ class LostRunners(unittest.TestCase):
         self.assertIs(concurrency["cancel-in-progress"], False)
         script = step_script("rerun-lost-runners.yml", "rerun", "Re-run the failed jobs if only runners were lost")
         self.assertIn("scripts/rerun-lost-runners.py", script)
-        self.assertIn("--max-attempts 3 --apply", script)
-        self.assertIn("run_attempt < 3", self.job["if"])
+        self.assertIn("--max-attempts 5 --rerun-delay 120 --apply", script)
+        self.assertIn("run_attempt < 5", self.job["if"])
         checkout = next(step for step in self.job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
         self.assertNotIn("ref", checkout.get("with", {}))  # the default branch, never the run's head
 
