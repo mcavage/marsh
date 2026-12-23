@@ -10,7 +10,7 @@
 # `claude install` to wire the symlink. That second step is a Bun runtime,
 # which aborts under QEMU when cross-building arm64, so the kit fetches
 # the platform binary directly into the layout install.sh would have left.
-FROM dhi.io/node:26-debian13@sha256:87cb15582899ad05dd4b3bccfffbbe6e95df242a97b4df87ffd41c19048633b5 AS base
+FROM dhi.io/node:26-debian13@sha256:36e01f29ccf1f42c2d7bd6083ac8ba0cc1df5b00bd3f48ffd23c7dcc68f24f2c AS base
 
 FROM dhi.io/debian-base:trixie-dev@sha256:7d37f8cfc051402c1b40445b48f44f0b1886bcc52f80c4c6d30531d39becdc19 AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
@@ -43,7 +43,7 @@ RUN case "$TARGETARCH" in \
 # Claude ACP adapter, pinned by package-lock.json. Its Agent SDK carries the
 # matching native Claude Code build, which the adapter drives through
 # claude-cli.sh so the container, not bubblewrap, stays the sandbox.
-FROM dhi.io/node:26-debian13-dev@sha256:c8fd0677f6002286fb4c14e5dada0d9b98b87ccd0dba2791f8f05f4c1f3fa183 AS npm
+FROM dhi.io/node:26-debian13-dev@sha256:9032aa1d4b7caaa66d1f5052c2cda64ab16b4cf8d93dd85a21819da13670c0e9 AS npm
 WORKDIR /opt/marsh/claude-acp
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
