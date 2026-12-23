@@ -79,6 +79,7 @@ jobs:
         env:
           ALL: ${{ inputs.all }}
           BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
@@ -88,7 +89,14 @@ jobs:
             exit 0
           fi
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            git diff --name-only "origin/$BASE_REF...HEAD" | sh scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+            if [ -n "$BASE_REF" ] && git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" >/dev/null; then
+              git diff --name-only "origin/$BASE_REF...HEAD" | sh scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+            elif [ -n "${BASE_SHA:-}" ] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              git diff --name-only "$BASE_SHA...HEAD" | sh scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+            else
+              # Base branch deleted (e.g. stacked PR after parent merged) or missing history: check everything.
+              sh scripts/ci-changes.sh </dev/null | tee -a "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
           if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then

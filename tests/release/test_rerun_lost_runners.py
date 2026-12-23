@@ -127,6 +127,15 @@ class RerunLostRunners(unittest.TestCase):
         self.assertIn("waiting 0.01s before re-running", result.stdout)
         self.assertIn("attempt 2: completed success; nothing to do", result.stdout)
 
+    def test_no_wait_exits_after_starting_one_re_run(self):
+        FakeGitHub.attempts = [ci_attempt(lost("macOS arm64"))]
+        FakeGitHub.pending = [ci_attempt(lost("macOS arm64")), ci_attempt(job("macOS arm64", "success"))]
+        result = self.run_script("--apply", "--no-wait", "--rerun-delay", "0.01")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(FakeGitHub.reruns, 1)
+        self.assertIn("re-ran its failed jobs as attempt 2", result.stdout)
+        self.assertNotIn("waiting for it", result.stdout)
+
     def test_a_release_whose_host_job_is_lost_twice_is_re_run_twice_then_left(self):
         release = lambda host: [job("version", "success"), job("ci / CI passed", "success"), host,
                                 job("release", "skipped"), job("tap", "skipped")]

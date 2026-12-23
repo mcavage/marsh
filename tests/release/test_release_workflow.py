@@ -444,7 +444,7 @@ class LostRunners(unittest.TestCase):
         self.assertIs(concurrency["cancel-in-progress"], False)
         script = step_script("rerun-lost-runners.yml", "rerun", "Re-run the failed jobs if only runners were lost")
         self.assertIn("scripts/rerun-lost-runners.py", script)
-        self.assertIn("--max-attempts 5 --rerun-delay 120 --apply", script)
+        self.assertIn("--max-attempts 5 --rerun-delay 120 --no-wait --apply", script)
         self.assertIn("run_attempt < 5", self.job["if"])
         checkout = next(step for step in self.job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
         self.assertNotIn("ref", checkout.get("with", {}))  # the default branch, never the run's head
@@ -919,6 +919,41 @@ class FullRun(unittest.TestCase):
         self.assertEqual(set(lanes.values()), {"true"}, lanes)
         # The same docs-only push without all selects no build lane.
         self.assertEqual(self.classify("")["code"], "false")
+
+    def test_a_pull_request_with_a_deleted_base_branch_falls_back_cleanly(self):
+        repo = self.tmp / "repo-pr-deleted-base"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "scripts").mkdir()
+        shutil.copy(ROOT / "scripts/ci-changes.sh", repo / "scripts/ci-changes.sh")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "base")
+        base_sha = git(repo, "rev-parse", "HEAD")
+        (repo / "docs").mkdir()
+        (repo / "docs/guide.md").write_text("docs\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "docs only")
+        for workflow in ("ci.yml", "macos.yml"):
+            # Base branch deleted, BASE_SHA present: diffs BASE_SHA...HEAD.
+            out = self.tmp / f"out-sha-{workflow}"
+            out.write_text("")
+            result = run_step_script(workflow, "changes", "classify", repo, {
+                "GITHUB_EVENT_NAME": "pull_request", "EVENT_NAME": "pull_request",
+                "GITHUB_OUTPUT": str(out), "BASE_REF": "deleted-parent", "BASE_SHA": base_sha,
+                "BEFORE": "", "ALL": ""})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            lanes = dict(line.split("=", 1) for line in out.read_text().split())
+            self.assertEqual(lanes["host"], "false", (workflow, lanes))
+            # Neither origin/BASE_REF nor BASE_SHA present: falls back to all lanes, exit 0.
+            out_all = self.tmp / f"out-all-{workflow}"
+            out_all.write_text("")
+            result = run_step_script(workflow, "changes", "classify", repo, {
+                "GITHUB_EVENT_NAME": "pull_request", "EVENT_NAME": "pull_request",
+                "GITHUB_OUTPUT": str(out_all), "BASE_REF": "deleted-parent", "BASE_SHA": "0" * 40,
+                "BEFORE": "", "ALL": ""})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            lanes = dict(line.split("=", 1) for line in out_all.read_text().split())
+            self.assertEqual(set(lanes.values()), {"true"}, (workflow, lanes))
 
     def passed(self, results, all_lanes):
         return run_step_script("ci.yml", "passed", "Every lane passed or was skipped", self.tmp,

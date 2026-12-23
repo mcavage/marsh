@@ -132,9 +132,8 @@ re-runs the failed jobs of a CI, macOS, or Release run that failed only that way
 a short pause and up to attempt 5; a run that still has no runner then needs
 `gh run rerun --failed` by hand. It never re-runs a failed, timed-out or
 user-cancelled job, and leaves a run GitHub refuses to re-run (say you re-ran
-it first). Waiting is best effort: the watching job stops after 360 minutes,
-GitHub's limit for a hosted job, so a re-run still going then is not checked
-again.
+it first). Each attempt finishes right after starting the re-run, and GitHub's
+next `workflow_run` completion triggers the next check if needed.
 
 TLA+ checks run when specs, configs, their runner or shared build/CI inputs
 change. Normal CI excludes the huge configs; those run weekly and in
