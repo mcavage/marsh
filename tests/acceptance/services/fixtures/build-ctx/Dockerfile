@@ -7,7 +7,7 @@ FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25d
 COPY payload.bin /payload.bin
 RUN sleep 5 && sha256sum /payload.bin | cut -d' ' -f1 > /digest
 
-FROM busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+FROM busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
 COPY --from=hash /payload.bin /built
 COPY --from=hash /digest /digest
 CMD ["cat", "/digest"]
