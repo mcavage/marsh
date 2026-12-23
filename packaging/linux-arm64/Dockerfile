@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG RUST_IMAGE=rust:1.100-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea
+ARG RUST_IMAGE=rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea
 FROM ${RUST_IMAGE} AS build
 
 WORKDIR /source

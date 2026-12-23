@@ -7,7 +7,7 @@
 # exported reference names this image, never the upstream input. No agent
 # image, host profile or credential is a build input.
 ARG SHELL_BASE_IMAGE
-FROM rust:1.100-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS rust
+FROM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS rust
 RUN rustup component add --toolchain 1.100.0 rustfmt clippy \
  && rustup target add --toolchain 1.100.0 aarch64-unknown-linux-musl aarch64-unknown-linux-gnu \
  && rustc --version && cargo fmt --version && cargo clippy --version

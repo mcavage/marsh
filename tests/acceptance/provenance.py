@@ -23,7 +23,7 @@ from image_observations import verify_local_image_proof
 from owned_process import run as run_owned
 
 SCHEMA = "marsh.observed-build/v1"
-RUST_IMAGE = "rust:1.100-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea"
+RUST_IMAGE = "rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea"
 def _source_snapshot(source_tree: Path, revision: str) -> tuple[dict, dict]:
     """One scanner for source identity and the private per-file edit fence."""
     source_tree = source_tree.resolve(strict=True)

@@ -54,6 +54,16 @@
       datasourceTemplate: "docker",
     },
     {
+      // The other copies tests/release/test_rust_pin.py requires to agree with
+      // the Makefile and Dockerfiles; without this, a digest update moves only
+      // some of them and that test fails.
+      description: "The Rust image in the candidate builder, acceptance provenance and e3 scripts, by digest",
+      customType: "regex",
+      managerFilePatterns: ["/^scripts/build-candidate\\.py$/", "/^tests/acceptance/provenance\\.py$/", "/^crates/marsh-services/e3/[^/]+\\.sh$/"],
+      matchStrings: ["(?<depName>rust):(?<currentValue>[^@\\s\"]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      datasourceTemplate: "docker",
+    },
+    {
       // DHI's own apt repository (public, Debian format): Docker Engine and the
       // shell template's Node.js, npm and Python ship no Debian copyright file,
       // so their versions are pinned explicitly.
@@ -171,6 +181,8 @@
       enabled: false,
     },
     {
+      // The rust image is pinned by its full X.Y.Z tag: a digest update on a
+      // floating X.Y tag swapped in a new point release (#695).
       description: "Base images move by digest only; the Rust toolchain moves by hand with rust-toolchain.toml and CI",
       matchPackageNames: ["rust"],
       matchUpdateTypes: ["major", "minor", "patch"],
