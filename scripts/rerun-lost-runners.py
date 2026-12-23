@@ -148,6 +148,8 @@ def main(argv=None) -> int:
     parser.add_argument("--poll", type=float, default=60)
     parser.add_argument("--rerun-delay", type=float, default=0,
                         help="seconds to wait before triggering each re-run")
+    parser.add_argument("--no-wait", action="store_true",
+                        help="exit after starting the re-run instead of polling for its completion")
     parser.add_argument("--tries", type=int, default=5, help="tries of a GET that fails transiently")
     parser.add_argument("--retry-delay", type=float, default=5, help="first delay between tries (then x3)")
     parser.add_argument("--apply", action="store_true")
@@ -192,6 +194,9 @@ def main(argv=None) -> int:
                     raise
                 print(f"{label}: {error}, but the re-run started")
             attempt += 1
+            if args.no_wait:
+                print(f"run {args.run}: re-ran its failed jobs as attempt {attempt}")
+                return 0
             print(f"run {args.run}: re-ran its failed jobs as attempt {attempt}; waiting for it")
             run = watch(hub, args.run, attempt, args.poll)
     except (ApiError, KeyError, ValueError) as error:

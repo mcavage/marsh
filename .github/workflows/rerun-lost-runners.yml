@@ -3,9 +3,11 @@ name: Re-run lost runners
 # after the job was created it is cancelled with no runner and the annotation
 # "The job was not acquired by Runner of type hosted even after multiple
 # attempts", and the CI or Release run fails although nothing in it failed.
-# When a CI or Release run fails only that way, this re-runs its failed jobs
-# (gh run rerun --failed) after a short pause and waits for the new attempt, up
-# to attempt 5 in all. Anything else (a failed job, a user's cancel, a timeout,
+# When a CI, macOS, or Release run fails only that way, this re-runs its failed
+# jobs (gh run rerun --failed) after a short pause and exits, up to attempt 5
+# in all. Each completed attempt fires workflow_run again, so no runner is held
+# open polling and later attempts never collide and get cancelled in the
+# concurrency group. Anything else (a failed job, a user's cancel, a timeout,
 # a fork's run) is left alone. scripts/rerun-lost-runners.py decides; see its
 # docstring.
 # workflow_run runs with this repository's token, so nothing here reads the
@@ -26,11 +28,7 @@ jobs:
       github.event.workflow_run.run_attempt < 5 &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-26.04
-    # A Release re-run can take hours; up to four re-runs are waited for.
-    # Best effort: 360 minutes is the most a hosted job may run. If the wait
-    # outlasts it, this job is cancelled and the attempt it was waiting for is
-    # not checked or re-run (re-run it by hand if it lost a runner too).
-    timeout-minutes: 360
+    timeout-minutes: 15
     permissions:
       contents: read # check out the script
       actions: write # read the run's jobs and re-run its failed ones
@@ -45,4 +43,4 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        run: python3 scripts/rerun-lost-runners.py --repo "$REPO" --run "$RUN_ID" --attempt "$ATTEMPT" --max-attempts 5 --rerun-delay 120 --apply
+        run: python3 scripts/rerun-lost-runners.py --repo "$REPO" --run "$RUN_ID" --attempt "$ATTEMPT" --max-attempts 5 --rerun-delay 120 --no-wait --apply
