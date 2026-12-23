@@ -4,9 +4,10 @@
 `rust-toolchain.toml` names the release (`X.Y.Z`). The provenance gate
 (scripts/build-candidate.py, tests/acceptance/provenance.py) rejects any other
 compiler, so a copy left on the old release breaks builds. The container copies
-name `rust:X.Y-bookworm@sha256:...`; Renovate moves those digests, never the
-release (.github/renovate.json5), so a release bump is by hand and this test
-lists every place it must land.
+name `rust:X.Y.Z-bookworm@sha256:...`, the full release: Renovate moves those
+digests, never the release (.github/renovate.json5), and a digest on a floating
+`X.Y` tag would carry the next point release in with it (#695). A release bump
+is by hand and this test lists every place it must land.
 """
 import pathlib
 import re
@@ -14,7 +15,7 @@ import subprocess
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-IMAGE = re.compile(r"rust:(\d+\.\d+)-bookworm@(sha256:[0-9a-f]{64})")
+IMAGE = re.compile(r"rust:(\d+(?:\.\d+)+)-bookworm@(sha256:[0-9a-f]{64})")
 # Each copy of the full release X.Y.Z, as (file, pattern with one group): the
 # executable ones, and the prose that tells a contributor which one to install.
 RELEASES = (
@@ -30,12 +31,12 @@ RELEASES = (
     (".github/workflows/macos.yml", r"rustup toolchain install (\S+) --profile"),
     (".github/workflows/release.yml", r"rustup toolchain install (\S+) --profile"),
     (".github/workflows/stress.yml", r"rustup toolchain install (\S+) --profile"),
+    ("packaging/linux-arm64/README.md", r"`rust:(\d+(?:\.\d+)+)-bookworm`"),
 )
 # Each copy of the minor X.Y, the same way.
 MINORS = (
     ("Cargo.toml", r'(?m)^rust-version = "([^"]+)"'),
     ("docs/install.md", r"Rust (\d+\.\d+),"),
-    ("packaging/linux-arm64/README.md", r"`rust:(\d+\.\d+)-bookworm`"),
     ("packaging/shell/Dockerfile", r"pinned Rust (\d+\.\d+) toolchain"),
 )
 # Files naming the pinned image; each must agree on one tag and one digest.
@@ -83,7 +84,7 @@ class RustPinTests(unittest.TestCase):
     def test_no_unlisted_file_pins_the_toolchain(self):
         # The 1.99.1 move missed stress.yml and the e3 scripts: a new site must be listed.
         known = {path for path, _ in RELEASES} | set(IMAGES)
-        sites = re.compile(r"rustup toolchain install \d|RUSTUP_TOOLCHAIN=\d|toolchain \d+\.\d+\.\d|rust:\d+\.\d+-bookworm@")
+        sites = re.compile(r"rustup toolchain install \d|RUSTUP_TOOLCHAIN=\d|toolchain \d+\.\d+\.\d|rust:\d+(?:\.\d+)+-bookworm@")
         for path in tracked():
             if path in known or path.startswith(("vendor/", "evals/", "docs/plan/", "packaging/dhi-notices/")):
                 continue
@@ -96,13 +97,13 @@ class RustPinTests(unittest.TestCase):
             self.assertIsNone(sites.search(text), f"{path} pins the Rust toolchain: list it in test_rust_pin.py")
 
     def test_every_image_site_agrees_on_tag_and_digest(self):
-        minor = ".".join(release().split(".")[:2])
+        want = release()
         digests = set()
         for path in IMAGES:
             found = IMAGE.findall(read(path))
             self.assertTrue(found, f"{path}: no pinned rust image found")
             for tag, digest in found:
-                self.assertEqual(tag, minor, f"{path} must use rust:{minor}-bookworm")
+                self.assertEqual(tag, want, f"{path} must use rust:{want}-bookworm")
                 digests.add(digest)
         self.assertEqual(len(digests), 1, f"image sites disagree on the digest: {sorted(digests)}")
 
