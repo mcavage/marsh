@@ -55,7 +55,7 @@ jobs:
         with:
           node-version: '26'
       - name: Rust toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Cache sccache binary
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

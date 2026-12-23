@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG RUST_IMAGE=rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea
+ARG RUST_IMAGE=rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
 FROM ${RUST_IMAGE} AS build
 
 WORKDIR /source
@@ -10,7 +10,7 @@ ARG CARGO_JOBS=1
 ARG CARGO_FEATURES=
 # 1 for release packaging (CI): marsh-contracts refuses the test-breaks feature then.
 ARG RELEASE_PACKAGING=
-RUN rustup target add --toolchain 1.100.0 aarch64-unknown-linux-musl
+RUN rustup target add --toolchain 1.100.1 aarch64-unknown-linux-musl
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY vendor ./vendor

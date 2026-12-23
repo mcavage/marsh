@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests/acceptance")
 from provenance import (SCHEMA, artifact_manifest, file_digest, host_only_path,
                         capture_source, verify_build_receipt, verify_shell_image_proof)
 
-RUST_IMAGE = "rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea"
+RUST_IMAGE = "rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d"
 
 
 def main() -> int:
@@ -30,7 +30,7 @@ def main() -> int:
     for name in ("source-tree", "target-dir", "marsh", "guest-artifacts", "registry", "receipt"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--source-revision", required=True)
-    parser.add_argument("--toolchain", default="1.100.0")
+    parser.add_argument("--toolchain", default="1.100.1")
     parser.add_argument("--cargo", default="cargo")
     parser.add_argument("--rustc", default="rustc")
     parser.add_argument("--make", default="make")
