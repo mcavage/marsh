@@ -1,5 +1,6 @@
 //! Stock `sbx` outputs per supported version, from `tests/data/sbx` (see the
 //! README there for what was captured and what was derived).
+use std::path::Path;
 
 /// How a version renders `sbx ls --json` rows for VMs the model owns.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,6 +69,14 @@ pub(super) const V047_DEV: StockVersion = StockVersion {
     shape: InventoryShape::BareArray,
 };
 
+/// `v0.56.0` accepts what 0.47 does; only its version record and the refusals
+/// below were captured (see the README), so the listings are 0.47's.
+pub(super) const V056: StockVersion = StockVersion {
+    name: "v0.56.0",
+    version_output: data!("v0.56.0/version.stdout"),
+    ..V047
+};
+
 // Includes historical formats for parser/model coverage, not startup eligibility.
 pub(super) const VERSIONS: [&StockVersion; 3] = [&V046, &V047, &V047_DEV];
 
@@ -91,7 +100,37 @@ pub(super) const UNVERIFIED_ALREADY_MOUNTED: &str =
     text!("unverified/mount-already-mounted.stderr");
 pub(super) const UNVERIFIED_UMOUNT_NOT_EXPOSED: &str =
     text!("unverified/umount-not-exposed.stderr");
-pub(super) const UNVERIFIED_UMOUNT_NOT_BOUND: &str = text!("unverified/umount-not-bound.stderr");
+
+/// Captured from v0.56.0 (placeholder paths; see the README): a live `sbx mount`
+/// below an existing target names that target, here `/Users/user`.
+pub(super) const OVERLAP_CHILD: &str = text!("v0.56.0/mount-overlap-child.stderr");
+/// Captured from v0.56.0: a live `sbx mount` above an existing target names
+/// that target, here `/Users/user/proj`.
+pub(super) const OVERLAP_PARENT: &str = text!("v0.56.0/mount-overlap-parent.stderr");
+/// Captured from v0.56.0: `sbx umount` of a spec that is not bound.
+pub(super) const UMOUNT_NOT_BOUND: &str = text!("v0.56.0/umount-not-bound.stderr");
+
+/// The stock refusal of a live mount whose target overlaps `existing`, the
+/// target already mounted: `descendant` if the new target lies below it.
+pub(super) fn mount_overlap_stderr(existing: &Path, descendant: bool) -> String {
+    let (template, placeholder) = if descendant {
+        (OVERLAP_CHILD, "\"/Users/user\"")
+    } else {
+        (OVERLAP_PARENT, "\"/Users/user/proj\"")
+    };
+    template.replace(
+        placeholder,
+        &format!("{:?}", existing.display().to_string()),
+    )
+}
+
+/// The stock diagnostic for unmounting `host` at `target` when `target` is not bound.
+pub(super) fn umount_not_bound_stderr(host: &Path, target: &Path) -> String {
+    let quoted = |path: &Path| format!("{:?}", path.display().to_string());
+    UMOUNT_NOT_BOUND
+        .replace("\"/Users/user/proj\"", &quoted(target))
+        .replace("\"HOST\"", &quoted(host))
+}
 
 /// The stock missing-VM diagnostic for `name`.
 pub(super) fn missing_vm_stderr(name: &str) -> Vec<u8> {

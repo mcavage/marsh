@@ -113,6 +113,9 @@ const SHELL_SETUP_SCRIPT: &str = concat!(
     "printf '%s\\n' \"$MARSH_WORKER_MARKER\" > /var/lib/marsh/worker.json",
 );
 pub const GRANT_ROOT: &str = "/run/marsh/grants";
+/// Part of a shell VM's marker profile: its grants are mounted at flat paths
+/// and bound at their natural ones by the VM's supervisor.
+const SHELL_MOUNT_LAYOUT_TAG: &str = "mounts-flat-v1";
 const MINIMUM_SBX_VERSION: (u64, u64, u64) = (0, 47, 0);
 const SBX_COMPATIBILITY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Registry reads for `marsh kit install/upgrade`.
@@ -162,6 +165,10 @@ const RETAINED_CHANNEL_OPEN_BYTES: usize = 256;
 static NEXT_LOCAL_SCRATCH: AtomicU64 = AtomicU64::new(1);
 static NEXT_SHELL_MOUNT: AtomicU64 = AtomicU64::new(1);
 const SHELL_MOUNT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The least time a bind or unbind request waits for its answer, however
+/// little of the shell mount deadline a slow stock call left. A request
+/// that is sent and then abandoned would leave its effect unknown.
+const SHELL_MOUNT_OP_MIN: Duration = Duration::from_secs(5);
 /// How long an opener is blocked on another's shell VM setup before it
 /// reports that it is waiting, and how often it checks afterwards.
 const SHELL_WAIT_NOTICE_AFTER: Duration = Duration::from_secs(1);
@@ -1385,6 +1392,19 @@ struct ShellInitIdentity {
     user: ShellUser,
 }
 
+/// Where a grant's stock mount sits in its VM.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ShellMountLayout {
+    /// At the grant's own path. The services VM keeps this: its project is
+    /// the only grant, so nothing nests.
+    Natural,
+    /// At a flat, non-overlapping path under [`GRANT_ROOT`]`/shell`, which the
+    /// VM's root supervisor binds at the grant's natural path. Stock sbx 0.56
+    /// refuses a live mount that nests inside another, and a project sits
+    /// under the selected home.
+    Flat,
+}
+
 #[derive(Debug)]
 struct ShellMountReference {
     // Dormancy keeps complete identity metadata, not one FD chain per historical
@@ -1392,6 +1412,11 @@ struct ShellMountReference {
     // successful umount or dropping these local pins does not discharge it.
     source_record: source_chain::SourceRecord,
     access: MountAccess,
+    layout: ShellMountLayout,
+    /// What stock sbx mounted: the natural target, or the flat path of a
+    /// [`ShellMountLayout::Flat`] grant. Stock's mount, unmount and lost-mount
+    /// reports all name this path.
+    stock_target: PathBuf,
     uuid: String,
     state: Mutex<ShellMountState>,
     changed: Condvar,
@@ -1403,6 +1428,15 @@ struct ShellMountState {
     owners: BTreeSet<u64>,
     // Live publication, mounted users and uncertain cleanup retain exact pins.
     pin: Option<AdmittedHostGrant>,
+}
+
+/// What an unbind that is not uncertain established.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ShellUnbind {
+    /// No bind of the flat mount remains (including none ever made).
+    Gone,
+    /// The request never reached the guest: nothing changed.
+    NotSent,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3769,7 +3803,7 @@ impl StockSbx {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.reject_quarantined_shell(&spec.name)?;
-        let marker = format!("shell:{}:{}", spec.name, spec.image.as_str());
+        let marker = shell_marker(&spec.name, spec.image.as_str());
         let identity = ShellInitIdentity {
             marker: marker.clone(),
             shell_artifact: shell_artifact.clone(),
@@ -3989,17 +4023,45 @@ impl StockSbx {
         )))
     }
 
-    /// Adds exact project and selected-home mounts at their natural guest paths.
+    /// Adds exact project and selected-home mounts, visible in the shell VM at
+    /// their natural guest paths. Stock sbx mounts each at a flat path, and the
+    /// VM's supervisor binds it at the natural one, so a project may sit under
+    /// the selected home. Every call binds again, which also restores the
+    /// binds a restarted VM lost.
     ///
     /// # Errors
-    /// Fails if either source changes identity while SBX prepares the mount.
+    /// Fails if either source changes identity while SBX prepares the mount, or
+    /// if the VM cannot bind a grant at its natural path.
     pub fn prepare_shell_mounts(
         &self,
         vm: &ReadyShellVm,
         grants: &[AdmittedHostGrant],
     ) -> Result<ShellMounts, SbxError> {
+        self.prepare_mounts(vm, grants, ShellMountLayout::Flat)
+    }
+
+    /// [`Self::prepare_shell_mounts`] with each stock mount at the grant's own
+    /// path and no bind: for the services VM, which has no supervisor lease
+    /// and mounts one grant.
+    ///
+    /// # Errors
+    /// Fails if a source changes identity while SBX prepares the mount.
+    pub(crate) fn prepare_natural_shell_mounts(
+        &self,
+        vm: &ReadyShellVm,
+        grants: &[AdmittedHostGrant],
+    ) -> Result<ShellMounts, SbxError> {
+        self.prepare_mounts(vm, grants, ShellMountLayout::Natural)
+    }
+
+    fn prepare_mounts(
+        &self,
+        vm: &ReadyShellVm,
+        grants: &[AdmittedHostGrant],
+        layout: ShellMountLayout,
+    ) -> Result<ShellMounts, SbxError> {
         self.reject_quarantined_shell(&vm.name)?;
-        let result = self.prepare_shell_mounts_inner(vm, grants);
+        let result = self.prepare_shell_mounts_inner(vm, grants, layout);
         self.invalidate_shell_on_missing(&vm.name, result)
     }
 
@@ -4007,6 +4069,7 @@ impl StockSbx {
         &self,
         vm: &ReadyShellVm,
         grants: &[AdmittedHostGrant],
+        layout: ShellMountLayout,
     ) -> Result<ShellMounts, SbxError> {
         let deadline = Instant::now() + self.preparation_timeouts.sbx.min(SHELL_MOUNT_TIMEOUT);
         let (transition, _cleanup) =
@@ -4044,9 +4107,14 @@ impl StockSbx {
                 mounts: Vec::new(),
             };
             for grant in requested {
-                if let Err(cause) =
-                    self.acquire_shell_mount(vm, grant, acquired.acquisition, deadline, &uuid)
-                {
+                if let Err(cause) = self.acquire_shell_mount(
+                    vm,
+                    grant,
+                    acquired.acquisition,
+                    deadline,
+                    &uuid,
+                    layout,
+                ) {
                     // Drop the VM read guard before re-entering revoke; a waiting
                     // reset writer must not deadlock recursive RwLock admission.
                     drop(guard);
@@ -4070,6 +4138,7 @@ impl StockSbx {
         vm: &ReadyShellVm,
         grant: &AdmittedHostGrant,
         uuid: &str,
+        layout: ShellMountLayout,
     ) -> Result<Arc<ShellMountReference>, SbxError> {
         let key = (vm.name.clone(), grant.source.clone(), grant.target.clone());
         let mut references = self
@@ -4090,12 +4159,22 @@ impl StockSbx {
                 "shell mount target already has different authority".into(),
             ));
         }
-        Ok(references
+        let reference = references
             .entry(key)
             .or_insert_with(|| {
                 Arc::new(ShellMountReference {
                     source_record: source_chain::SourceRecord::new(&grant.source, &grant.chain),
                     access: grant.access,
+                    layout,
+                    stock_target: match layout {
+                        ShellMountLayout::Natural => grant.target.clone(),
+                        ShellMountLayout::Flat => shell_grant_path(
+                            &grant.source,
+                            &grant.identity,
+                            &grant.target,
+                            grant.access,
+                        ),
+                    },
                     uuid: uuid.to_owned(),
                     state: Mutex::new(ShellMountState {
                         phase: ShellMountPhase::Dormant,
@@ -4105,9 +4184,19 @@ impl StockSbx {
                     changed: Condvar::new(),
                 })
             })
-            .clone())
+            .clone();
+        // One VM never mixes layouts: the layout is the caller's, not a guess.
+        if reference.layout != layout {
+            return Err(SbxError::HostGrantFence(
+                "shell mount target already has a different layout".into(),
+            ));
+        }
+        Ok(reference)
     }
 
+    /// Takes this acquisition's hold on the grant's mount: the stock mount,
+    /// then, for the flat layout, the supervisor's bind at the natural path.
+    /// The hold is released again when the bind fails.
     fn acquire_shell_mount(
         &self,
         vm: &ReadyShellVm,
@@ -4115,21 +4204,39 @@ impl StockSbx {
         acquisition: u64,
         deadline: Instant,
         expected_uuid: &str,
+        layout: ShellMountLayout,
     ) -> Result<(), SbxError> {
         grant.verify_path()?;
-        let mode = match grant.access {
-            MountAccess::ReadOnly => "ro",
-            MountAccess::ReadWrite => "rw",
-        };
-        let spec = mount_spec(&grant.source, &grant.target, mode)?;
-        let reference = self.shell_mount_reference(vm, grant, expected_uuid)?;
+        let reference = self.shell_mount_reference(vm, grant, expected_uuid, layout)?;
         if reference.uuid != expected_uuid {
             return Err(SbxError::ForeignVm(vm.name.clone()));
         }
         if reference.source_record != source_chain::SourceRecord::new(&grant.source, &grant.chain) {
             return Err(SbxError::SourceChanged(grant.source.clone()));
         }
-        if self.begin_shell_mount_attempt(vm, grant, &reference, acquisition, deadline)? {
+        self.acquire_stock_shell_mount(vm, grant, &reference, acquisition, deadline)?;
+        if layout == ShellMountLayout::Flat {
+            self.bind_shell_mount(vm, grant, &reference, acquisition, deadline)?;
+        }
+        Ok(())
+    }
+
+    /// The stock mount of `reference.stock_target`, owned by `acquisition`.
+    fn acquire_stock_shell_mount(
+        &self,
+        vm: &ReadyShellVm,
+        grant: &AdmittedHostGrant,
+        reference: &ShellMountReference,
+        acquisition: u64,
+        deadline: Instant,
+    ) -> Result<(), SbxError> {
+        let mode = match grant.access {
+            MountAccess::ReadOnly => "ro",
+            MountAccess::ReadWrite => "rw",
+        };
+        let target = &reference.stock_target;
+        let spec = mount_spec(&grant.source, target, mode)?;
+        if self.begin_shell_mount_attempt(vm, grant, reference, acquisition, deadline)? {
             return Ok(());
         }
         let (operation, _cleanup) =
@@ -4159,14 +4266,19 @@ impl StockSbx {
                 .map_err(SbxError::from)
         };
         let executed = mount();
-        let no_effect = matches!(&executed, Err(SbxError::Io(error)) if marsh_runtime::command_not_started(error));
         let mut result =
             executed.and_then(|output| Self::require_success("mount shell path", output));
+        // Neither a mount that never started nor stock's overlap refusal took effect.
+        let no_effect = match &result {
+            Err(SbxError::Io(error)) => marsh_runtime::command_not_started(error),
+            Err(error) => mount_overlap_refused(error),
+            Ok(()) => false,
+        };
         if let Err(error) = &result
             && stale_shared_mount_error(error)
         {
             // A saved mount from a prior daemon generation: replace it exactly.
-            let replaced = unmount_spec(&grant.source, &grant.target).and_then(|unmount| {
+            let replaced = unmount_spec(&grant.source, target).and_then(|unmount| {
                 Self::require_unmounted(
                     "replace stale shell mount",
                     self.runner.run_bounded(
@@ -4189,7 +4301,91 @@ impl StockSbx {
         }
         let result = result.and_then(|()| grant.verify_path());
         drop(operation);
-        self.finish_shell_mount_attempt(vm, grant, &reference, acquisition, no_effect, result)
+        self.finish_shell_mount_attempt(vm, grant, reference, acquisition, no_effect, result)
+    }
+
+    /// Asks the VM's supervisor to bind the grant's flat mount at its natural
+    /// path. Runs for every acquisition: a restarted VM keeps its stock mounts
+    /// and loses its binds. Never holds the reference's lock across the call.
+    fn bind_shell_mount(
+        &self,
+        vm: &ReadyShellVm,
+        grant: &AdmittedHostGrant,
+        reference: &ShellMountReference,
+        acquisition: u64,
+        deadline: Instant,
+    ) -> Result<(), SbxError> {
+        let op = shell_supervisor::MountOp::Bind {
+            flat: reference.stock_target.as_os_str().as_bytes().to_vec(),
+            natural: grant.target.as_os_str().as_bytes().to_vec(),
+            read_only: grant.access == MountAccess::ReadOnly,
+        };
+        let outcome = self
+            .shell_supervisor(&vm.name)
+            .and_then(|lease| Self::send_shell_mount(&lease, &vm.name, op, deadline));
+        // An error other than `Io` means nothing was sent: no effect.
+        let (detail, uncertain) = match outcome {
+            Ok(shell_supervisor::MountOutcome::Done) => return Ok(()),
+            Ok(shell_supervisor::MountOutcome::Refused(detail)) => (detail, false),
+            Ok(shell_supervisor::MountOutcome::Uncertain(detail)) => (detail, true),
+            Err(SbxError::Io(error)) => (error.to_string(), true),
+            Err(error) => return Self::release_failed_bind(reference, acquisition, error),
+        };
+        let natural = grant.target.clone();
+        let error = if uncertain {
+            // The bind may have changed the VM's mounts. Keep the source pins
+            // and fence the VM, as for any opaque failed mount.
+            SbxError::ShellMountBindUncertain { natural, detail }
+        } else {
+            SbxError::ShellMountBindRefused { natural, detail }
+        };
+        if uncertain {
+            self.quarantine_shell(vm, vec![grant.clone()]);
+        }
+        Self::release_failed_bind(reference, acquisition, error)
+    }
+
+    /// Sends one mount request on a live supervisor and waits for the answer,
+    /// at least [`SHELL_MOUNT_OP_MIN`] whatever the deadline left. A request
+    /// the transport certainly never carried is [`SbxError::ShellLeaseLost`]:
+    /// no effect. Any other error from `mount` is [`SbxError::Io`]: the
+    /// request may have been applied.
+    fn send_shell_mount(
+        lease: &shell_supervisor::Supervisor,
+        vm: &str,
+        op: shell_supervisor::MountOp,
+        deadline: Instant,
+    ) -> Result<shell_supervisor::MountOutcome, SbxError> {
+        let timeout = deadline
+            .saturating_duration_since(Instant::now())
+            .max(SHELL_MOUNT_OP_MIN);
+        lease.mount(op, timeout).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotConnected {
+                SbxError::ShellLeaseLost(vm.to_owned())
+            } else {
+                SbxError::Io(error)
+            }
+        })
+    }
+
+    /// Ends this acquisition's hold after a failed bind. The flat mount stays
+    /// retained and idle for the next acquisition to bind again, unless the
+    /// failure was uncertain: then no new admission may rely on it.
+    fn release_failed_bind(
+        reference: &ShellMountReference,
+        acquisition: u64,
+        error: SbxError,
+    ) -> Result<(), SbxError> {
+        let mut state = reference
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.owners.remove(&acquisition);
+        if matches!(error, SbxError::ShellMountBindUncertain { .. }) {
+            state.phase = ShellMountPhase::Uncertain;
+        }
+        reference.changed.notify_all();
+        Err(error)
     }
 
     fn begin_shell_mount_attempt(
@@ -4595,7 +4791,8 @@ impl StockSbx {
     }
 
     /// Unmounts one idle (mounted, ownerless) shell mount. Returns `Ok(false)`
-    /// without a stock effect if it is not idle or the stock lock is busy.
+    /// without a stock effect if it is not idle, the stock lock is busy, or
+    /// the unbind could not be sent.
     /// The caller holds (or does not need) the VM transition read fence.
     fn evict_idle_shell_mount(
         &self,
@@ -4617,26 +4814,37 @@ impl StockSbx {
         let (operation, _cleanup) =
             weak_mutex_transition_lock(&self.grant_stock_operation_locks, vm.clone());
         let Ok(operation) = shell_admission_before(|| operation.try_lock(), deadline) else {
-            reference
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .phase = ShellMountPhase::Mounted;
-            reference.changed.notify_all();
+            Self::keep_shell_mount(reference);
             return Ok(false);
         };
-        let result = unmount_spec(source, target).and_then(|spec| {
-            self.runner
-                .run_bounded(
-                    &self.invocation_in(
-                        source,
-                        [OsStr::new("umount"), OsStr::new(vm), spec.as_os_str()],
-                    ),
-                    deadline.saturating_duration_since(Instant::now()),
-                )
-                .map_err(SbxError::from)
-                .and_then(|output| Self::require_unmounted("evict idle shell mount", output))
-        });
+        // The bind goes first: a replaced source must never stay visible at
+        // the natural path, and stock's umount does not detach a bind. An
+        // unbind that was never sent changed nothing: the mount stays, as
+        // when the stock lock was busy.
+        let unbound = self.unbind_shell_mount(vm, target, reference, deadline);
+        if matches!(unbound, Ok(ShellUnbind::NotSent)) {
+            drop(operation);
+            Self::keep_shell_mount(reference);
+            return Ok(false);
+        }
+        let result = unbound
+            .and_then(|_| unmount_spec(source, &reference.stock_target))
+            .and_then(|spec| {
+                self.runner
+                    .run_bounded(
+                        &self.invocation_in(
+                            source,
+                            [OsStr::new("umount"), OsStr::new(vm), spec.as_os_str()],
+                        ),
+                        // The bind is gone; a spent deadline must not turn the
+                        // stock umount that completes the eviction into a guess.
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .max(SHELL_MOUNT_OP_MIN),
+                    )
+                    .map_err(SbxError::from)
+                    .and_then(|output| Self::require_unmounted("evict idle shell mount", output))
+            });
         drop(operation);
         let mut state = reference
             .state
@@ -4670,6 +4878,65 @@ impl StockSbx {
             }
         }
         result.map(|()| true)
+    }
+
+    /// Detaches every bind of an idle flat mount before stock unmounts the
+    /// flat path. The guest finds the binds by mount identity, not by
+    /// `natural`, so a renamed or replaced directory on the way hides none.
+    /// [`ShellUnbind::Gone`] only when no bind of this mount remains, which
+    /// includes one that never existed. A refusal (a malformed request, a
+    /// flat mount that is not there, not a mount root or not in the mount
+    /// table, an unreadable mount table, or a kernel that reports no mount
+    /// IDs) or an answer that proves nothing leaves the binds unknown:
+    /// uncertain, like a lost transport after the send.
+    /// With no live supervisor, a VM observed stopped holds no binds. A
+    /// request that was never sent (no lease on a VM that is not stopped, a
+    /// transport that never carried it, a VM that cannot be classified) is
+    /// [`ShellUnbind::NotSent`]: nothing changed.
+    fn unbind_shell_mount(
+        &self,
+        vm: &str,
+        natural: &Path,
+        reference: &ShellMountReference,
+        deadline: Instant,
+    ) -> Result<ShellUnbind, SbxError> {
+        if reference.layout == ShellMountLayout::Natural {
+            return Ok(ShellUnbind::Gone);
+        }
+        let uncertain = |detail: String| SbxError::ShellMountBindUncertain {
+            natural: natural.to_owned(),
+            detail,
+        };
+        let op = shell_supervisor::MountOp::Unbind {
+            flat: reference.stock_target.as_os_str().as_bytes().to_vec(),
+            natural: natural.as_os_str().as_bytes().to_vec(),
+        };
+        let Ok(lease) = self.shell_supervisor(vm) else {
+            return Ok(match self.classify_vm(vm, true) {
+                Ok(VmClass::Owned { running: false, .. }) => ShellUnbind::Gone,
+                _ => ShellUnbind::NotSent,
+            });
+        };
+        match Self::send_shell_mount(&lease, vm, op, deadline) {
+            Ok(shell_supervisor::MountOutcome::Done) => Ok(ShellUnbind::Gone),
+            Ok(
+                shell_supervisor::MountOutcome::Refused(detail)
+                | shell_supervisor::MountOutcome::Uncertain(detail),
+            ) => Err(uncertain(detail)),
+            Err(SbxError::ShellLeaseLost(_)) => Ok(ShellUnbind::NotSent),
+            Err(SbxError::Io(error)) => Err(uncertain(error.to_string())),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Ends an eviction that changed nothing: the mount is idle and kept.
+    fn keep_shell_mount(reference: &ShellMountReference) {
+        reference
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .phase = ShellMountPhase::Mounted;
+        reference.changed.notify_all();
     }
 
     /// Unmounts one idle (no job, no session pin) Kit grant mount. Busy locks
@@ -7662,8 +7929,10 @@ impl StockSbx {
     }
 
     /// Remove the saved mount `host` at `target` from this daemon's own
-    /// stopped shell VM `vm`: a project or selected home mounted at its
-    /// natural path that has since been deleted. The shell VM's write fence
+    /// stopped shell VM `vm`: a project or selected home that has since been
+    /// deleted. `target` is what stock reports, the flat path of a shell
+    /// grant (or the natural path in a VM an older marsh made). A stopped VM
+    /// holds no binds, so none is undone. The shell VM's write fence
     /// is held by the caller (no mount is being added or removed), the host
     /// path must still be gone, and no session may hold the mount. Idle
     /// retained references go with it, so a project recreated at that path is
@@ -7679,13 +7948,13 @@ impl StockSbx {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .any(|((name, _, mounted), reference)| {
+            .any(|((name, _, _), reference)| {
                 let state = reference
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 name == vm
-                    && mounted == target
+                    && reference.stock_target == target
                     && (!state.owners.is_empty()
                         || !matches!(
                             state.phase,
@@ -7722,7 +7991,7 @@ impl StockSbx {
         self.shell_mount_references
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(name, _, mounted), _| name != vm || mounted != target);
+            .retain(|(name, _, _), reference| name != vm || reference.stock_target != target);
         Ok(())
     }
 
@@ -8415,6 +8684,45 @@ fn shared_grant_path(source: &Path, identity: &HostIdentity) -> PathBuf {
     digest.update(identity.gid.to_be_bytes());
     PathBuf::from(GRANT_ROOT)
         .join("shared")
+        .join(marsh_contracts::process::hex(&digest.finalize()))
+}
+
+/// The marker profile of a shell VM. The final tag names how the VM's shell
+/// grants are mounted; a VM from a marsh that mounted them at their natural
+/// paths lacks it, so it reads as another generation of this shell and is
+/// replaced rather than reused.
+fn shell_marker(name: &str, image: &str) -> String {
+    format!("shell:{name}:{image}:{SHELL_MOUNT_LAYOUT_TAG}")
+}
+
+/// The flat VM path stock sbx mounts one shell grant at, which the VM's root
+/// supervisor binds at the grant's natural path. Exactly [`GRANT_ROOT`]`/shell/`
+/// and 64 lowercase hex digits, the shape the guest accepts. The hash covers
+/// everything that makes a mount distinct: source, its identity, natural
+/// target and access mode.
+fn shell_grant_path(
+    source: &Path,
+    identity: &HostIdentity,
+    natural: &Path,
+    access: MountAccess,
+) -> PathBuf {
+    let mut digest = Sha256::new();
+    digest.update(b"marsh.shell-grant/v1\0");
+    // Paths never contain NUL, so it delimits them.
+    digest.update(source.as_os_str().as_bytes());
+    digest.update([0]);
+    digest.update(natural.as_os_str().as_bytes());
+    digest.update([0]);
+    digest.update(identity.device.to_be_bytes());
+    digest.update(identity.inode.to_be_bytes());
+    digest.update(identity.uid.to_be_bytes());
+    digest.update(identity.gid.to_be_bytes());
+    digest.update(match access {
+        MountAccess::ReadOnly => b"ro",
+        MountAccess::ReadWrite => b"rw",
+    });
+    PathBuf::from(GRANT_ROOT)
+        .join("shell")
         .join(marsh_contracts::process::hex(&digest.finalize()))
 }
 
@@ -9626,8 +9934,8 @@ const fn is_lower_hex_digit(byte: u8) -> bool {
 /// Stock SBX's refusal to start a sandbox whose saved mount's host path is
 /// gone: `cannot restore mount "HOST" at "TARGET": stat HOST: no such file or
 /// directory`. A Kit VM's marsh grant mounts (under `GRANT_ROOT`) are reported;
-/// so is any mount of a shell VM, whose project and home mounts sit at their
-/// natural paths. Paths are absolute and colon-free.
+/// so is any mount of a shell VM: a flat grant path, or a natural project or
+/// home path in a VM an older marsh made. Paths are absolute and colon-free.
 fn lost_saved_mount(output: &CommandOutput, shell: bool) -> Option<(PathBuf, PathBuf)> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let rest = stderr.split_once("cannot restore mount \"")?.1;
@@ -9644,10 +9952,25 @@ fn lost_saved_mount(output: &CommandOutput, shell: bool) -> Option<(PathBuf, Pat
     .then_some((host, target))
 }
 
+/// Stock sbx 0.56's refusal of a live `sbx mount` whose target is an ancestor
+/// or descendant of an existing mount target: `mount: cannot mount while
+/// another volume is mounted on %q`. It is refused before any effect.
+fn mount_overlap_refused(error: &SbxError) -> bool {
+    matches!(
+        error,
+        SbxError::CommandFailed { stderr, .. }
+            if stderr.contains("cannot mount while another volume is mounted on")
+    )
+}
+
 fn stale_shared_mount_error(error: &SbxError) -> bool {
     let SbxError::CommandFailed { stderr, .. } = error else {
         return false;
     };
+    // An overlap with another target is not a stale mount of this one.
+    if mount_overlap_refused(error) {
+        return false;
+    }
     let stderr = stderr.to_ascii_lowercase();
     stderr.contains("already mounted")
         || stderr.contains("already exists")
@@ -10084,6 +10407,18 @@ pub enum SbxError {
     ShellLeaseLost(String),
     #[error("shell mount is not held by this daemon: {0}")]
     UnknownShellMount(PathBuf),
+    /// The VM's supervisor proved the grant is not bound at its natural path:
+    /// the path holds something else, a directory on its way is a symlink, or
+    /// a bind of the grant (new, or left read-write by an interrupted run)
+    /// could not be made read-only and was detached again. At
+    /// most a stale bind an earlier daemon left there, which nothing tracks,
+    /// was also removed, so the shell VM is not quarantined.
+    #[error("shell VM cannot bind {natural} at its Mac path: {detail}")]
+    ShellMountBindRefused { natural: PathBuf, detail: String },
+    /// A shell mount bind or unbind may have changed the VM's mounts and
+    /// could not be verified.
+    #[error("shell VM mount of {natural} at its Mac path could not be verified: {detail}")]
+    ShellMountBindUncertain { natural: PathBuf, detail: String },
     #[error("loaded worker image did not retain the requested immutable digest")]
     ImageVerificationFailed,
     #[error("cannot inspect {path}: {source}")]

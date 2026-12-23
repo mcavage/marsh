@@ -198,6 +198,9 @@ pub(super) struct Vm {
     pub image_digest: Option<String>,
     /// Users already present in the guest image: name -> (uid, gid).
     pub users: BTreeMap<String, (u32, u32)>,
+    /// Binds the root supervisor made in the VM's mount namespace: natural
+    /// path -> (flat stock mount, read-only). A stop or restart loses them.
+    pub binds: BTreeMap<PathBuf, (PathBuf, bool)>,
 }
 
 pub(super) enum Fault {
@@ -212,6 +215,18 @@ pub(super) enum Fault {
     OutputDrain { applied: bool },
     /// An attached spawn fails before starting.
     SpawnError(String),
+}
+
+/// How the in-process supervisor answers one mount request instead of
+/// performing it.
+#[derive(Clone, Debug)]
+pub(super) enum MountFault {
+    /// Proves no effect: `Refused`.
+    Refuse(String),
+    /// Reports `Uncertain` without applying the request.
+    Uncertain(String),
+    /// Applies the request, then the transport ends with no reply.
+    DropAfterApply,
 }
 
 /// How a started worker fails before its Ready frame.
@@ -366,6 +381,8 @@ struct State {
     wedge_worker_termination: Option<Arc<Gate>>,
     survive_worker_termination: bool,
     wrong_supervisor_generation: bool,
+    /// Faults for the next matching mount request: (`bind` or `unbind`, fault).
+    mount_faults: Vec<(&'static str, MountFault)>,
 }
 
 pub(super) struct StockModel {
@@ -552,6 +569,18 @@ impl StockModel {
     /// Workers started from now on ignore termination: they never exit.
     pub fn survive_worker_termination(&self) {
         self.state.lock().unwrap().survive_worker_termination = true;
+    }
+
+    /// The next `bind` or `unbind` request is answered by `fault`.
+    pub fn fault_mount(&self, op: &'static str, fault: MountFault) {
+        self.state.lock().unwrap().mount_faults.push((op, fault));
+    }
+
+    /// A VM restart as the guest sees it: its supervisor and every bind are
+    /// gone, while stock keeps the saved mounts and restores them.
+    pub fn restart_vm(&self, name: &str) {
+        self.with_vm(name, |vm| vm.binds.clear());
+        self.kill_supervisors(name);
     }
 
     pub fn answer_next_supervisor_with_wrong_generation(&self) {
@@ -942,7 +971,10 @@ impl StockModel {
             "stop" => {
                 for name in &parsed.positionals {
                     match state.vms.get_mut(name) {
-                        Some(vm) => vm.running = false,
+                        Some(vm) => {
+                            vm.running = false;
+                            vm.binds.clear();
+                        }
                         None => return Ok(Self::missing(name)),
                     }
                 }
@@ -1091,6 +1123,18 @@ impl StockModel {
             }
             Some(_) => failure(corpus::UNVERIFIED_ALREADY_MOUNTED),
             None => {
+                // Stock >= 0.56 refuses a live mount below or above another
+                // target, before any effect.
+                if let Some(existing) = guest
+                    .mounts
+                    .keys()
+                    .find(|existing| target.starts_with(existing) || existing.starts_with(&target))
+                {
+                    return failure(&corpus::mount_overlap_stderr(
+                        existing,
+                        target.starts_with(existing),
+                    ));
+                }
                 guest.mounts.insert(target, (host, mode));
                 success(Vec::new())
             }
@@ -1111,13 +1155,11 @@ impl StockModel {
         if guest.mounts.remove(&target).is_some() {
             return success(Vec::new());
         }
-        let quoted = |path: &Path| format!("{:?}", path.display().to_string());
-        let message = if guest.mounts.values().any(|(source, _)| *source == host) {
-            corpus::UNVERIFIED_UMOUNT_NOT_BOUND.replace("\"TARGET\"", &quoted(&target))
-        } else {
-            corpus::UNVERIFIED_UMOUNT_NOT_EXPOSED.to_owned()
-        };
-        failure(&message.replace("\"HOST\"", &quoted(&host)))
+        if guest.mounts.values().any(|(source, _)| *source == host) {
+            return failure(&corpus::umount_not_bound_stderr(&host, &target));
+        }
+        let quoted = format!("{:?}", host.display().to_string());
+        failure(&corpus::UNVERIFIED_UMOUNT_NOT_EXPOSED.replace("\"HOST\"", &quoted))
     }
 
     /// "If the sandbox is stopped, it is started first." Stock v0.50.0
@@ -1131,6 +1173,9 @@ impl StockModel {
             return Some(failure(&format!(
                 "error: cannot start sandbox: start runtime: request failed: 422 Unprocessable Entity: cannot restore mount \"{host}\" at \"{target}\": stat {host}: no such file or directory; restore the host path or remove the saved mount with sbx umount while the sandbox is stopped"
             )));
+        }
+        if !guest.running {
+            guest.binds.clear();
         }
         guest.running = true;
         None
@@ -1487,6 +1532,124 @@ impl StockModel {
         })
     }
 
+    /// The supervisor's mount namespace: record the request among the stock
+    /// calls, then bind or unbind as the guest does. `None` ends the
+    /// transport with no reply, after the request took effect.
+    fn supervisor_mount(
+        &self,
+        vm: &str,
+        op: &shell_supervisor::MountOp,
+    ) -> Option<shell_supervisor::MountOutcome> {
+        use shell_supervisor::{MountOp, MountOutcome};
+        let path = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
+        let (kind, flat, natural, read_only) = match op {
+            MountOp::Bind {
+                flat,
+                natural,
+                read_only,
+            } => ("bind", path(flat), path(natural), *read_only),
+            MountOp::Unbind { flat, natural } => ("unbind", path(flat), path(natural), false),
+        };
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(Call {
+            program: "supervisor".into(),
+            args: vec![
+                kind.into(),
+                vm.into(),
+                flat.display().to_string(),
+                natural.display().to_string(),
+                if read_only { "ro" } else { "rw" }.into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        });
+        let fault = state
+            .mount_faults
+            .iter()
+            .position(|(wanted, _)| *wanted == kind)
+            .map(|index| state.mount_faults.remove(index).1);
+        match &fault {
+            Some(MountFault::Refuse(detail)) => return Some(MountOutcome::Refused(detail.clone())),
+            Some(MountFault::Uncertain(detail)) => {
+                return Some(MountOutcome::Uncertain(detail.clone()));
+            }
+            Some(MountFault::DropAfterApply) | None => {}
+        }
+        let outcome = Self::apply_mount(&mut state, vm, kind, &flat, natural, read_only);
+        self.changed.notify_all();
+        if matches!(fault, Some(MountFault::DropAfterApply)) {
+            return None;
+        }
+        Some(outcome)
+    }
+
+    fn apply_mount(
+        state: &mut State,
+        vm: &str,
+        kind: &str,
+        flat: &Path,
+        natural: PathBuf,
+        read_only: bool,
+    ) -> shell_supervisor::MountOutcome {
+        use shell_supervisor::MountOutcome;
+        // The guest accepts only a flat grant path that stock has mounted.
+        let shaped = flat
+            .strip_prefix("/run/marsh/grants/shell")
+            .ok()
+            .and_then(|rest| rest.to_str())
+            .is_some_and(|name| {
+                name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
+        if !shaped {
+            return MountOutcome::Refused(format!("{} is not a shell grant path", flat.display()));
+        }
+        let Some(guest) = state.vms.get_mut(vm) else {
+            return MountOutcome::Refused("no such VM".into());
+        };
+        if !guest.mounts.contains_key(flat) {
+            return MountOutcome::Refused(format!("{} is not a mount root", flat.display()));
+        }
+        if kind == "unbind" {
+            // Every bind of this flat mount, wherever its natural path is now,
+            // and the binds nested under them go: found by identity.
+            let gone = guest
+                .binds
+                .iter()
+                .filter(|(_, (bound, _))| bound == flat)
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>();
+            guest
+                .binds
+                .retain(|path, _| !gone.iter().any(|detached| path.starts_with(detached)));
+            return MountOutcome::Done;
+        }
+        match guest.binds.get(&natural).cloned() {
+            Some((bound, ro)) if bound == flat && ro == read_only => {}
+            Some((bound, _)) if bound == flat => {
+                return MountOutcome::Refused(format!(
+                    "{} is already a different mount",
+                    natural.display()
+                ));
+            }
+            // A bind of another flat that is still a stock mount is a stale
+            // marsh bind: detached with what is nested in it, then replaced.
+            Some((bound, _)) if guest.mounts.contains_key(&bound) => {
+                guest.binds.retain(|path, _| !path.starts_with(&natural));
+                guest.binds.insert(natural, (flat.to_owned(), read_only));
+            }
+            Some(_) => {
+                return MountOutcome::Refused(format!(
+                    "{} is already a mount of something else",
+                    natural.display()
+                ));
+            }
+            None => {
+                guest.binds.insert(natural, (flat.to_owned(), read_only));
+            }
+        }
+        MountOutcome::Done
+    }
+
     /// In-process `marsh --internal-supervisor`: acknowledges its generation,
     /// answers pings, runs a shell to a clean exit, acknowledges controls.
     fn spawn_supervisor(&self, vm: &str) -> io::Result<Attachment> {
@@ -1500,6 +1663,7 @@ impl StockModel {
         });
         self.register(vm, ProcKind::Supervisor, &state);
         let model = self.this.clone();
+        let vm = vm.to_owned();
         thread::spawn(move || {
             let mut reader = guest.try_clone().unwrap();
             while let Ok((frame, _)) = read_frame::<Down>(&mut reader) {
@@ -1534,6 +1698,13 @@ impl StockModel {
                         seq,
                         error: None,
                     }],
+                    Down::Mount { seq, op } => {
+                        let Some(outcome) = model.supervisor_mount(&vm, &op) else {
+                            let _ = guest.shutdown(std::net::Shutdown::Both);
+                            return;
+                        };
+                        vec![Up::MountDone { seq, outcome }]
+                    }
                     _ => Vec::new(),
                 };
                 for reply in replies {

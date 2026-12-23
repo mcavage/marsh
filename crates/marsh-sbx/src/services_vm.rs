@@ -636,9 +636,11 @@ impl StockSbx {
         )?;
         self.preflight_host_grants_evicting_idle(std::slice::from_ref(&grant))?;
         let vm = Self::services_shell_handle(name);
-        // A previous acquisition of this daemon is replaced, not stacked.
+        // A previous acquisition of this daemon is replaced, not stacked. The
+        // project mounts at its natural path with no bind: the verification
+        // below reads that path in the VM's mount table.
         self.release_services_mounts(name);
-        let mounts = self.prepare_shell_mounts(&vm, std::slice::from_ref(&grant))?;
+        let mounts = self.prepare_natural_shell_mounts(&vm, std::slice::from_ref(&grant))?;
         self.services_mounts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

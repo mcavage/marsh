@@ -12,6 +12,40 @@ fn ready_shell(model: &Arc<StockModel>) -> (StockSbx, ShellFixture, ReadyShellVm
     (adapter, shell, vm)
 }
 
+/// The flat stock target the adapter mounts `grant` at.
+fn flat(grant: &AdmittedHostGrant) -> PathBuf {
+    shell_grant_path(&grant.source, &grant.identity, &grant.target, grant.access)
+}
+
+/// The mount-related calls in order: stock `mount`/`umount` as `verb FLAT`,
+/// the supervisor's binds as `bind|unbind NATURAL`.
+fn mount_log(model: &StockModel) -> Vec<String> {
+    model
+        .calls()
+        .iter()
+        .filter_map(|call| match call.verb() {
+            "mount" | "umount" => {
+                let target = call.args[2].split(':').nth(1).unwrap_or_default();
+                Some(format!("{} {target}", call.verb()))
+            }
+            "bind" | "unbind" if call.program == Path::new("supervisor") => {
+                Some(format!("{} {}", call.verb(), call.args[3]))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A shell VM with a live supervisor, and the project and selected home as
+/// admitted grants (`/Users/alice` is the home).
+fn shell_with_grants(
+    model: &Arc<StockModel>,
+) -> (StockSbx, ShellFixture, ReadyShellVm, Vec<AdmittedHostGrant>) {
+    let (adapter, shell, vm) = ready_shell(model);
+    let grants = shell_grants(&shell.project(), &shell.selected_home());
+    (adapter, shell, vm, grants)
+}
+
 #[test]
 fn cold_shell_installs_the_shell_and_creates_the_host_identical_user() {
     let model = StockModel::new();
@@ -26,7 +60,7 @@ fn cold_shell_installs_the_shell_and_creates_the_host_identical_user() {
             .unwrap();
     assert_eq!(
         marker.profile,
-        format!("shell:{SHELL}:{}", shell.spec.image.as_str())
+        shell_marker(SHELL, shell.spec.image.as_str())
     );
     assert!(!guest.files.contains_key(RELAY_PATH));
     assert_eq!(model.retained_spawns("/usr/local/bin/marsh"), 1);
@@ -369,27 +403,599 @@ fn quarantined_shell_rejects_preparation_and_attach_before_stock_effects() {
 }
 
 #[test]
-fn shell_mounts_project_at_its_natural_path_and_selected_home_at_guest_home() {
+fn shell_grants_are_flat_stock_mounts_bound_at_their_natural_paths() {
     for project_name in ["project", "project:colon,equals=value"] {
         let model = StockModel::new();
-        let adapter = model.adapter();
-        let shell = ShellFixture::new();
-        model.seed_owned(&adapter, SHELL);
+        let (adapter, shell, vm) = ready_shell(&model);
         let project = directory(shell.dir.path(), project_name);
         let selected = shell.selected_home();
+        let grants = shell_grants(&project, &selected);
 
-        adapter
-            .prepare_shell_mounts(&shell_vm(SHELL), &shell_grants(&project, &selected))
-            .unwrap();
+        adapter.prepare_shell_mounts(&vm, &grants).unwrap();
+        let (flat_project, flat_home) = (flat(&grants[0]), flat(&grants[1]));
+        let guest = model.vm(SHELL).unwrap();
         assert_eq!(
-            model.vm(SHELL).unwrap().mounts,
+            guest.mounts,
             BTreeMap::from([
-                (project.clone(), (project.clone(), "rw".to_owned())),
-                (PathBuf::from("/Users/alice"), (selected, "rw".to_owned())),
+                (flat_project.clone(), (project.clone(), "rw".to_owned())),
+                (flat_home.clone(), (selected, "rw".to_owned())),
+            ]),
+            "{project_name}"
+        );
+        assert_eq!(
+            guest.binds,
+            BTreeMap::from([
+                (project, (flat_project, false)),
+                (PathBuf::from("/Users/alice"), (flat_home, false)),
             ]),
             "{project_name}"
         );
     }
+}
+
+/// Stock sbx 0.56 refuses a live mount nested in another mount. The project
+/// under the selected home opens anyway: stock mounts both flat, and the VM's
+/// supervisor binds the home, then the project, at their natural paths.
+#[test]
+fn a_project_nested_under_the_guest_home_opens_through_flat_mounts_and_binds() {
+    let model = StockModel::new();
+    let (adapter, shell, vm) = ready_shell(&model);
+    let nested = directory(shell.dir.path(), "nested");
+    let selected = shell.selected_home();
+    // The caller's order: the grants arrive in any order and bind by depth.
+    let grants = vec![
+        grant(nested.clone(), "/Users/alice/proj", MountAccess::ReadWrite),
+        grant(selected.clone(), "/Users/alice", MountAccess::ReadWrite),
+    ];
+    let (flat_project, flat_home) = (flat(&grants[0]), flat(&grants[1]));
+    let setup = model.calls().len();
+
+    let mounts = adapter.prepare_shell_mounts(&vm, &grants).unwrap();
+    assert_eq!(
+        mount_log(&model).into_iter().collect::<Vec<_>>(),
+        [
+            format!("mount {}", flat_home.display()),
+            "bind /Users/alice".to_owned(),
+            format!("mount {}", flat_project.display()),
+            "bind /Users/alice/proj".to_owned(),
+        ]
+    );
+    let guest = model.vm(SHELL).unwrap();
+    assert_eq!(
+        guest.mounts,
+        BTreeMap::from([
+            (flat_home.clone(), (selected, "rw".to_owned())),
+            (flat_project.clone(), (nested, "rw".to_owned())),
+        ])
+    );
+    assert_eq!(
+        guest.binds,
+        BTreeMap::from([
+            (PathBuf::from("/Users/alice"), (flat_home, false)),
+            (PathBuf::from("/Users/alice/proj"), (flat_project, false)),
+        ])
+    );
+    // No stock mount of a shell VM ever takes a natural target.
+    for call in model.calls()[setup..]
+        .iter()
+        .filter(|call| call.verb() == "mount")
+    {
+        let target = call.args[2].split(':').nth(1).unwrap();
+        assert!(
+            target.starts_with("/run/marsh/grants/shell/") && target.len() == 24 + 64,
+            "{call:?}"
+        );
+    }
+    assert!(
+        guest
+            .mounts
+            .keys()
+            .all(|target| target.starts_with("/run/marsh/grants/shell/"))
+    );
+    adapter.revoke_shell_mounts(&mounts).unwrap();
+}
+
+#[test]
+fn a_read_only_grant_is_bound_read_only() {
+    let model = StockModel::new();
+    let (adapter, shell, vm) = ready_shell(&model);
+    let grants = vec![grant(
+        shell.project(),
+        "/Users/alice/readonly",
+        MountAccess::ReadOnly,
+    )];
+    adapter.prepare_shell_mounts(&vm, &grants).unwrap();
+    let guest = model.vm(SHELL).unwrap();
+    assert_eq!(
+        guest.mounts[&flat(&grants[0])].1,
+        "ro",
+        "stock mounts it read-only"
+    );
+    assert_eq!(
+        guest.binds[Path::new("/Users/alice/readonly")],
+        (flat(&grants[0]), true)
+    );
+}
+
+#[test]
+fn the_flat_target_follows_every_part_of_the_grant_and_has_the_shape_the_guest_accepts() {
+    let shell = ShellFixture::new();
+    let rw = grant(shell.project(), "/Users/alice/p", MountAccess::ReadWrite);
+    let target = flat(&rw);
+    let name = target
+        .strip_prefix("/run/marsh/grants/shell")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{target:?}"
+    );
+    assert_eq!(target, flat(&rw), "stable");
+    let ro = grant(shell.project(), "/Users/alice/p", MountAccess::ReadOnly);
+    let elsewhere = grant(shell.project(), "/Users/alice/q", MountAccess::ReadWrite);
+    let other_source = grant(
+        shell.selected_home(),
+        "/Users/alice/p",
+        MountAccess::ReadWrite,
+    );
+    for different in [&ro, &elsewhere, &other_source] {
+        assert_ne!(flat(different), target);
+    }
+}
+
+/// Stock's overlap refusal changes nothing, so it fences no VM. Here the
+/// refused target is a flat shell grant path.
+#[test]
+fn a_stock_overlap_refusal_of_a_flat_mount_does_not_quarantine() {
+    let model = StockModel::new();
+    let (adapter, shell, vm, grants) = shell_with_grants(&model);
+    model.fault(
+        verb("mount"),
+        Fault::Respond(failure(&corpus::mount_overlap_stderr(
+            Path::new("/run/marsh/grants/shell/other"),
+            false,
+        ))),
+    );
+    let error = adapter.prepare_shell_mounts(&vm, &grants).unwrap_err();
+    assert!(
+        matches!(&error, SbxError::CommandFailed { stderr, .. }
+            if stderr.contains("cannot mount while another volume is mounted on")),
+        "{error}"
+    );
+    let refused = &model.calls_of("mount")[0];
+    assert!(
+        refused.args[2].starts_with(".:/run/marsh/grants/shell/"),
+        "{refused:?}"
+    );
+    assert!(adapter.reject_quarantined_shell(SHELL).is_ok());
+    assert!(model.vm(SHELL).unwrap().binds.is_empty());
+    assert!(!adapter.shell_vm_in_use(SHELL), "no owner leaked");
+
+    adapter.prepare_shell_mounts(&vm, &grants).unwrap();
+    assert_eq!(model.vm(SHELL).unwrap().binds.len(), 2);
+    drop(shell);
+}
+
+#[test]
+fn a_refused_bind_fails_cleanly_keeps_the_flat_mount_and_is_retried_by_the_next_open() {
+    let model = StockModel::new();
+    let (adapter, shell, vm, grants) = shell_with_grants(&model);
+    model.fault_mount(
+        "bind",
+        MountFault::Refuse("/Users/alice is already a different mount".into()),
+    );
+
+    let error = adapter.prepare_shell_mounts(&vm, &grants).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "shell VM cannot bind /Users/alice at its Mac path: /Users/alice is already a different mount"
+    );
+    assert!(matches!(error, SbxError::ShellMountBindRefused { .. }));
+    // Not quarantined, no owner held, and the flat mount stays, idle.
+    assert!(adapter.reject_quarantined_shell(SHELL).is_ok());
+    assert!(!adapter.shell_vm_in_use(SHELL), "no owner leaked");
+    assert_eq!(
+        model.vm(SHELL).unwrap().mounts.keys().collect::<Vec<_>>(),
+        [&flat(&grants[1])]
+    );
+    assert!(model.vm(SHELL).unwrap().binds.is_empty());
+
+    // The next open binds again, without mounting again.
+    let mounts = adapter.prepare_shell_mounts(&vm, &grants).unwrap();
+    assert_eq!(model.count("mount"), 2, "the home's flat mount is reused");
+    assert_eq!(model.vm(SHELL).unwrap().binds.len(), 2);
+    adapter.revoke_shell_mounts(&mounts).unwrap();
+    assert!(adapter.reset_shell_vm(&shell.spec).unwrap());
+}
+
+#[test]
+fn an_uncertain_bind_or_a_dropped_transport_quarantines_the_vm() {
+    for fault in [
+        MountFault::Uncertain("detach failed".into()),
+        MountFault::DropAfterApply,
+    ] {
+        let model = StockModel::new();
+        let (adapter, shell, vm, grants) = shell_with_grants(&model);
+        model.fault_mount("bind", fault.clone());
+        let error = adapter.prepare_shell_mounts(&vm, &grants).unwrap_err();
+        assert!(
+            matches!(error, SbxError::ShellMountCleanupUncertain(_)),
+            "{fault:?}: {error}"
+        );
+        assert!(
+            matches!(
+                adapter.reject_quarantined_shell(SHELL),
+                Err(SbxError::QuarantinedShellVm(_))
+            ),
+            "{fault:?}"
+        );
+        assert!(matches!(
+            adapter.ensure_shell_vm(&shell.spec),
+            Err(SbxError::QuarantinedShellVm(_))
+        ));
+    }
+}
+
+#[test]
+fn a_bind_without_a_live_supervisor_sends_nothing_and_fails_cleanly() {
+    let model = StockModel::new();
+    let (adapter, _shell, vm, grants) = shell_with_grants(&model);
+    model.kill_supervisors(SHELL);
+    wait_until("the supervisor is seen lost", || {
+        adapter.shell_supervisor(SHELL).is_err()
+    });
+    let error = adapter.prepare_shell_mounts(&vm, &grants).unwrap_err();
+    assert!(matches!(error, SbxError::ShellLeaseLost(_)), "{error}");
+    assert!(adapter.reject_quarantined_shell(SHELL).is_ok());
+    assert!(!adapter.shell_vm_in_use(SHELL), "no owner leaked");
+    assert_eq!(model.count("bind"), 0);
+}
+
+#[test]
+fn evicting_an_idle_mount_unbinds_before_the_stock_umount() {
+    let model = StockModel::new();
+    let (adapter, shell, vm) = ready_shell(&model);
+    let project = shell.project();
+    let before = grant(
+        project.clone(),
+        project.to_str().unwrap(),
+        MountAccess::ReadWrite,
+    );
+    let mounts = adapter
+        .prepare_shell_mounts(&vm, std::slice::from_ref(&before))
+        .unwrap();
+    adapter.revoke_shell_mounts(&mounts).unwrap();
+    let old_flat = flat(&before);
+
+    // The project directory is replaced: the idle mount's source changed.
+    fs::rename(&project, shell.dir.path().join("moved-project")).unwrap();
+    fs::create_dir(&project).unwrap();
+    let after = grant(
+        project.clone(),
+        project.to_str().unwrap(),
+        MountAccess::ReadWrite,
+    );
+    assert_ne!(flat(&after), old_flat);
+    adapter
+        .prepare_shell_mounts(&vm, std::slice::from_ref(&after))
+        .unwrap();
+
+    let natural = project.display();
+    assert_eq!(
+        mount_log(&model),
+        [
+            format!("mount {}", old_flat.display()),
+            format!("bind {natural}"),
+            format!("unbind {natural}"),
+            format!("umount {}", old_flat.display()),
+            format!("mount {}", flat(&after).display()),
+            format!("bind {natural}"),
+        ]
+    );
+    let guest = model.vm(SHELL).unwrap();
+    assert_eq!(guest.mounts.keys().collect::<Vec<_>>(), [&flat(&after)]);
+    assert_eq!(guest.binds[&project].0, flat(&after));
+}
+
+/// A guest refuses an unbind only when it cannot look: a malformed request, a
+/// flat mount that is not there, not a mount root or not in the mount table,
+/// an unreadable mount table, or a kernel without mount IDs. None proves that
+/// no bind remains.
+#[test]
+fn a_refused_unbind_never_unmounts_and_is_uncertain() {
+    for fault in [
+        MountFault::Refuse("the shell grant mount is not a mount root".into()),
+        MountFault::Uncertain("detach failed".into()),
+        MountFault::DropAfterApply,
+    ] {
+        let model = StockModel::new();
+        let (adapter, shell, vm) = ready_shell(&model);
+        let project = shell.project();
+        let before = grant(
+            project.clone(),
+            project.to_str().unwrap(),
+            MountAccess::ReadWrite,
+        );
+        let mounts = adapter
+            .prepare_shell_mounts(&vm, std::slice::from_ref(&before))
+            .unwrap();
+        adapter.revoke_shell_mounts(&mounts).unwrap();
+        fs::rename(&project, shell.dir.path().join("moved-project")).unwrap();
+        fs::create_dir(&project).unwrap();
+        let after = grant(
+            project.clone(),
+            project.to_str().unwrap(),
+            MountAccess::ReadWrite,
+        );
+
+        model.fault_mount("unbind", fault.clone());
+        let error = adapter
+            .prepare_shell_mounts(&vm, std::slice::from_ref(&after))
+            .unwrap_err();
+        assert!(
+            matches!(error, SbxError::ShellMountCleanupUncertain(_)),
+            "{fault:?}: {error}"
+        );
+        assert_eq!(model.count("umount"), 0, "{fault:?}");
+        assert!(model.vm(SHELL).unwrap().mounts.contains_key(&flat(&before)));
+        assert!(matches!(
+            adapter.reject_quarantined_shell(SHELL),
+            Err(SbxError::QuarantinedShellVm(_))
+        ));
+    }
+}
+
+/// The idle mount of a project whose directory is then replaced: a retained
+/// mount with an owner-less bind, and a grant of the same natural path whose
+/// source identity differs.
+struct ReplacedSource {
+    adapter: StockSbx,
+    shell: ShellFixture,
+    vm: ReadyShellVm,
+    project: PathBuf,
+    before: AdmittedHostGrant,
+    after: AdmittedHostGrant,
+}
+
+fn idle_mount_with_replaced_source(model: &Arc<StockModel>) -> ReplacedSource {
+    let (adapter, shell, vm) = ready_shell(model);
+    let project = shell.project();
+    let natural = project.to_str().unwrap();
+    let before = grant(project.clone(), natural, MountAccess::ReadWrite);
+    let mounts = adapter
+        .prepare_shell_mounts(&vm, std::slice::from_ref(&before))
+        .unwrap();
+    adapter.revoke_shell_mounts(&mounts).unwrap();
+    fs::rename(&project, shell.dir.path().join("moved-project")).unwrap();
+    fs::create_dir(&project).unwrap();
+    let after = grant(project.clone(), natural, MountAccess::ReadWrite);
+    assert_ne!(flat(&after), flat(&before));
+    ReplacedSource {
+        adapter,
+        shell,
+        vm,
+        project,
+        before,
+        after,
+    }
+}
+
+/// A shell VM outlives the daemon that bound its mounts, and the binds stay.
+/// The next daemon knows no reference for them. When the source changes, its
+/// new flat mount must replace the stale bind at the natural path instead of
+/// being refused for good.
+#[test]
+fn a_new_daemon_replaces_the_stale_bind_its_predecessor_left_behind() {
+    let model = StockModel::new();
+    let root = tempfile::tempdir().unwrap();
+    let map = root.path().join("ownership.json");
+    let first = model.adapter().with_vm_ownership(map.clone()).unwrap();
+    let mut shell = ShellFixture::new();
+    shell.spec.name = first.vm_name(VmPurpose::Shell, "shell:swap").unwrap();
+    let name = shell.spec.name.clone();
+    let vm = first.ensure_shell_vm(&shell.spec).unwrap();
+    let project = shell.project();
+    let natural = project.to_str().unwrap();
+    let before = grant(project.clone(), natural, MountAccess::ReadWrite);
+    let mounts = first
+        .prepare_shell_mounts(&vm, std::slice::from_ref(&before))
+        .unwrap();
+    first.revoke_shell_mounts(&mounts).unwrap();
+    drop(first);
+    assert_eq!(
+        model.vm(&name).unwrap().binds[&project].0,
+        flat(&before),
+        "the bind outlives the daemon that made it"
+    );
+
+    // The project directory is replaced while no daemon holds a reference.
+    fs::rename(&project, shell.dir.path().join("moved-project")).unwrap();
+    fs::create_dir(&project).unwrap();
+    let after = grant(project.clone(), natural, MountAccess::ReadWrite);
+    let second = model.adapter().with_vm_ownership(map).unwrap();
+    let vm = second.ensure_shell_vm(&shell.spec).unwrap();
+    assert!(!vm.cold_started, "the VM is reused");
+    let marker = mount_log(&model).len();
+    second
+        .prepare_shell_mounts(&vm, std::slice::from_ref(&after))
+        .unwrap();
+
+    assert_eq!(
+        mount_log(&model)[marker..],
+        [
+            format!("mount {}", flat(&after).display()),
+            format!("bind {natural}"),
+        ],
+        "a new flat mount, bound over the stale bind; nothing to unbind"
+    );
+    assert_eq!(model.vm(&name).unwrap().binds[&project].0, flat(&after));
+    assert!(second.reject_quarantined_shell(&name).is_ok());
+}
+
+/// An unbind that never reached the guest changed nothing: the mount stays,
+/// idle and retained, and the VM is not fenced.
+#[test]
+fn an_eviction_whose_unbind_was_never_sent_keeps_the_mount_and_fences_nothing() {
+    let model = StockModel::new();
+    let ReplacedSource {
+        adapter,
+        shell,
+        vm,
+        project,
+        before,
+        after,
+    } = idle_mount_with_replaced_source(&model);
+    let kept = |model: &StockModel| {
+        let guest = model.vm(SHELL).unwrap();
+        assert!(guest.mounts.contains_key(&flat(&before)));
+        assert_eq!(guest.binds[&project].0, flat(&before));
+        assert_eq!(model.count("umount"), 0, "stock's umount is never issued");
+        assert_eq!(model.count("unbind"), 0, "nothing reached the guest");
+    };
+
+    // The lease is gone while the VM runs.
+    model.kill_supervisors(SHELL);
+    wait_until("the supervisor is seen lost", || {
+        adapter.shell_supervisor(SHELL).is_err()
+    });
+    let error = adapter
+        .prepare_shell_mounts(&vm, std::slice::from_ref(&after))
+        .unwrap_err();
+    assert!(
+        matches!(&error, SbxError::HostGrantFence(detail) if detail.contains("overlaps active grant")),
+        "the idle mount stays, so the new source still overlaps it: {error}"
+    );
+    assert!(adapter.reject_quarantined_shell(SHELL).is_ok());
+    kept(&model);
+
+    // An exhausted deadline never sends either.
+    let key = (SHELL.to_owned(), project.clone(), project.clone());
+    let reference = adapter.shell_mount_references.lock().unwrap()[&key].clone();
+    assert!(
+        !adapter
+            .evict_idle_shell_mount(&key, &reference, Instant::now())
+            .unwrap()
+    );
+    assert!(adapter.reject_quarantined_shell(SHELL).is_ok());
+    kept(&model);
+
+    // With its supervisor back, the same eviction goes through.
+    let vm = adapter.ensure_shell_vm(&shell.spec).unwrap();
+    adapter
+        .prepare_shell_mounts(&vm, std::slice::from_ref(&after))
+        .unwrap();
+    assert_eq!(model.count("unbind"), 1);
+    assert_eq!(model.count("umount"), 1);
+    assert_eq!(model.vm(SHELL).unwrap().binds[&project].0, flat(&after));
+}
+
+/// A request is sent whatever the deadline left, with a window of its own: a
+/// slow stock mount must not turn a healthy bind into an unverified one. A
+/// request the transport certainly never carried changed nothing.
+#[test]
+fn a_mount_request_is_sent_past_its_deadline_and_a_dead_transport_is_a_lost_lease() {
+    let model = StockModel::new();
+    let ReplacedSource {
+        adapter,
+        project,
+        before,
+        ..
+    } = idle_mount_with_replaced_source(&model);
+    let lease = adapter.shell_supervisor(SHELL).unwrap();
+    let unbind = || shell_supervisor::MountOp::Unbind {
+        flat: flat(&before).as_os_str().as_bytes().to_vec(),
+        natural: project.as_os_str().as_bytes().to_vec(),
+    };
+    let expired = Instant::now();
+    assert!(matches!(
+        StockSbx::send_shell_mount(&lease, SHELL, unbind(), expired),
+        Ok(shell_supervisor::MountOutcome::Done)
+    ));
+    assert!(model.vm(SHELL).unwrap().binds.is_empty());
+
+    lease.shutdown();
+    assert!(matches!(
+        StockSbx::send_shell_mount(&lease, SHELL, unbind(), Instant::now()),
+        Err(SbxError::ShellLeaseLost(name)) if name == SHELL
+    ));
+    assert_eq!(
+        model.count("unbind"),
+        1,
+        "the second request was never sent"
+    );
+}
+
+/// A bind that was refused leaves an idle mount with no bind. Evicting it
+/// later finds no bind of the flat mount anywhere: that is `Done`, and the
+/// stock umount proceeds without fencing the VM.
+#[test]
+fn evicting_a_mount_that_was_never_bound_unmounts_it_without_fencing() {
+    let model = StockModel::new();
+    let (adapter, shell, vm) = ready_shell(&model);
+    let project = shell.project();
+    let natural = project.to_str().unwrap();
+    let before = grant(project.clone(), natural, MountAccess::ReadWrite);
+    model.fault_mount(
+        "bind",
+        MountFault::Refuse("the natural path holds another mount".into()),
+    );
+    let refused = adapter
+        .prepare_shell_mounts(&vm, std::slice::from_ref(&before))
+        .unwrap_err();
+    assert!(matches!(refused, SbxError::ShellMountBindRefused { .. }));
+    assert!(model.vm(SHELL).unwrap().binds.is_empty());
+
+    fs::rename(&project, shell.dir.path().join("moved-project")).unwrap();
+    fs::create_dir(&project).unwrap();
+    let after = grant(project.clone(), natural, MountAccess::ReadWrite);
+    adapter
+        .prepare_shell_mounts(&vm, std::slice::from_ref(&after))
+        .unwrap();
+
+    assert_eq!(
+        mount_log(&model),
+        [
+            format!("mount {}", flat(&before).display()),
+            format!("bind {natural}"),
+            format!("unbind {natural}"),
+            format!("umount {}", flat(&before).display()),
+            format!("mount {}", flat(&after).display()),
+            format!("bind {natural}"),
+        ]
+    );
+    assert!(adapter.reject_quarantined_shell(SHELL).is_ok());
+    assert_eq!(model.vm(SHELL).unwrap().binds[&project].0, flat(&after));
+}
+
+#[test]
+fn a_restarted_vm_loses_its_binds_and_the_next_open_binds_the_retained_mounts_again() {
+    let model = StockModel::new();
+    let (adapter, shell, vm, grants) = shell_with_grants(&model);
+    let nested = grant(
+        directory(shell.dir.path(), "nested"),
+        "/Users/alice/proj",
+        MountAccess::ReadWrite,
+    );
+    let grants = [grants[1].clone(), nested];
+    let first = adapter.prepare_shell_mounts(&vm, &grants).unwrap();
+    adapter.revoke_shell_mounts(&first).unwrap();
+    let bound = model.vm(SHELL).unwrap().binds;
+    assert_eq!(bound.len(), 2);
+
+    model.restart_vm(SHELL);
+    assert!(model.vm(SHELL).unwrap().binds.is_empty());
+    let vm = adapter.ensure_shell_vm(&shell.spec).unwrap();
+    let marker = mount_log(&model).len();
+    adapter.prepare_shell_mounts(&vm, &grants).unwrap();
+
+    // No stock mount again: sbx restored its saved mounts. The binds return
+    // in depth order.
+    assert_eq!(
+        mount_log(&model)[marker..],
+        ["bind /Users/alice", "bind /Users/alice/proj"]
+    );
+    assert_eq!(model.vm(SHELL).unwrap().binds, bound);
 }
 
 #[test]
@@ -413,11 +1019,7 @@ fn admitted_shell_mount_rejects_a_replaced_source_before_mount() {
 #[test]
 fn shell_mounts_are_retained_after_release_until_the_vm_is_reset() {
     let model = StockModel::new();
-    let adapter = model.adapter();
-    let shell = ShellFixture::new();
-    model.seed_owned(&adapter, SHELL);
-    let grants = shell_grants(&shell.project(), &shell.selected_home());
-    let vm = shell_vm(SHELL);
+    let (adapter, shell, vm, grants) = shell_with_grants(&model);
 
     let first = adapter.prepare_shell_mounts(&vm, &grants).unwrap();
     let second = adapter.prepare_shell_mounts(&vm, &grants).unwrap();
@@ -428,6 +1030,8 @@ fn shell_mounts_are_retained_after_release_until_the_vm_is_reset() {
     adapter.revoke_shell_mounts(&again).unwrap();
     assert_eq!(model.count("mount"), 2);
     assert_eq!(model.count("umount"), 0);
+    // The stock mounts are kept, but each acquisition binds again.
+    assert_eq!(model.count("bind"), 6);
 
     assert!(adapter.reset_shell_vm(&shell.spec).unwrap());
     assert!(model.vm(SHELL).is_none());
@@ -664,15 +1268,15 @@ fn a_restarted_daemon_with_another_shell_image_replaces_its_owned_shell_vm() {
             .unwrap();
     assert_eq!(
         marker.profile,
-        format!("shell:{}:{}", shell.spec.name, shell.spec.image.as_str())
+        shell_marker(&shell.spec.name, shell.spec.image.as_str())
     );
     // The replacement is recorded durably under the same name.
     let reloaded = model.adapter().with_vm_ownership(map).unwrap();
     assert_eq!(reloaded.ownership.uuid(&shell.spec.name), Some(guest.id));
 }
 
-/// A shell VM keeps the project and home mounts of every session it served at
-/// their natural paths. Once a project is deleted, stock refuses to start the
+/// A shell VM keeps the project and home mounts of every session it served,
+/// at their flat paths. Once a project is deleted, stock refuses to start the
 /// stopped VM; the next daemon drops that saved mount and reuses the VM (or
 /// replaces it, for another shell image), instead of calling it foreign.
 #[test]
@@ -688,9 +1292,9 @@ fn a_stopped_shell_vm_whose_project_was_deleted_starts_again_for_the_next_daemon
         let ready = first.ensure_shell_vm(&shell.spec).unwrap();
         let project = shell.project();
         let selected = shell.selected_home();
-        let mounts = first
-            .prepare_shell_mounts(&ready, &shell_grants(&project, &selected))
-            .unwrap();
+        let grants = shell_grants(&project, &selected);
+        let (flat_project, flat_home) = (flat(&grants[0]), flat(&grants[1]));
+        let mounts = first.prepare_shell_mounts(&ready, &grants).unwrap();
         first.revoke_shell_mounts(&mounts).unwrap();
         let id = model.vm(&name).unwrap().id;
         drop(first);
@@ -706,11 +1310,8 @@ fn a_stopped_shell_vm_whose_project_was_deleted_starts_again_for_the_next_daemon
         assert_eq!(vm.cold_started, another_image);
         assert_eq!(model.vm(&name).unwrap().id == id, !another_image);
         let mounts = model.vm(&name).unwrap().mounts;
-        assert!(!mounts.contains_key(&project), "{mounts:?}");
-        assert_eq!(
-            mounts.contains_key(Path::new("/Users/alice")),
-            !another_image
-        );
+        assert!(!mounts.contains_key(&flat_project), "{mounts:?}");
+        assert_eq!(mounts.contains_key(&flat_home), !another_image);
     }
 }
 
@@ -721,17 +1322,67 @@ fn a_lost_shell_mount_held_by_a_session_is_never_dropped() {
     let shell = ShellFixture::new();
     let ready = adapter.ensure_shell_vm(&shell.spec).unwrap();
     let project = shell.project();
-    let _held = adapter
-        .prepare_shell_mounts(&ready, &shell_grants(&project, &shell.selected_home()))
-        .unwrap();
+    let grants = shell_grants(&project, &shell.selected_home());
+    let _held = adapter.prepare_shell_mounts(&ready, &grants).unwrap();
     fs::remove_dir_all(&project).unwrap();
     model.with_vm(SHELL, |vm| vm.running = false);
     let mounts = model.vm(SHELL).unwrap().mounts.len();
+    // Stock names the saved mount by its flat target.
     assert!(matches!(
-        adapter.drop_lost_shell_mount(SHELL, &project, &project),
+        adapter.drop_lost_shell_mount(SHELL, &project, &flat(&grants[0])),
         Err(SbxError::UnreadableVm { detail, .. }) if detail.contains("still holds the mount")
     ));
     assert_eq!(model.vm(SHELL).unwrap().mounts.len(), mounts);
+}
+
+/// A shell VM an older marsh made has its project and home saved as natural
+/// stock mounts, which stock sbx 0.56 cannot nest. Its marker lacks the
+/// layout tag, so it reads as another generation of this shell: replaced by
+/// its exact UUID, and the new guest binary is installed before its
+/// supervisor starts.
+#[test]
+fn a_shell_vm_whose_marker_lacks_the_mount_layout_is_replaced() {
+    let model = StockModel::new();
+    let (adapter, shell, _) = ready_shell(&model);
+    let old = model.vm(SHELL).unwrap().id;
+    let image = shell.spec.image.as_str();
+    model.with_vm(SHELL, |vm| {
+        vm.files.insert(
+            "/var/lib/marsh/worker.json".into(),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "marsh.worker/v1",
+                "profile": format!("shell:{SHELL}:{image}"),
+                "basis": KIT_VM_BASIS,
+            }))
+            .unwrap(),
+        );
+        vm.mounts.insert(
+            "/Users/alice".into(),
+            (shell.selected_home(), "rw".to_owned()),
+        );
+    });
+    model.kill_supervisors(SHELL);
+
+    let replaced = adapter.ensure_shell_vm(&shell.spec).unwrap();
+    assert!(replaced.cold_started);
+    let guest = model.vm(SHELL).unwrap();
+    assert_ne!(guest.id, old);
+    assert!(guest.mounts.is_empty(), "the natural mounts went with it");
+    assert_eq!(guest.files["/usr/local/bin/marsh"], b"marsh shell");
+    let marker =
+        serde_json::from_slice::<OwnedWorkerMarker>(&guest.files["/var/lib/marsh/worker.json"])
+            .unwrap();
+    assert_eq!(marker.profile, shell_marker(SHELL, image));
+    assert!(marker.profile.ends_with(SHELL_MOUNT_LAYOUT_TAG));
+    assert_eq!(model.count("rm"), 1);
+    // The replacement's supervisor started from the freshly installed binary.
+    let calls = model.calls();
+    let installed = calls.iter().rposition(|call| call.verb() == "cp").unwrap();
+    let supervisor = calls
+        .iter()
+        .rposition(|call| call.guest().contains(&"--internal-supervisor"))
+        .unwrap();
+    assert!(installed < supervisor);
 }
 
 #[test]
