@@ -7,9 +7,9 @@
 # exported reference names this image, never the upstream input. No agent
 # image, host profile or credential is a build input.
 ARG SHELL_BASE_IMAGE
-FROM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS rust
-RUN rustup component add --toolchain 1.100.0 rustfmt clippy \
- && rustup target add --toolchain 1.100.0 aarch64-unknown-linux-musl aarch64-unknown-linux-gnu \
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS rust
+RUN rustup component add --toolchain 1.100.1 rustfmt clippy \
+ && rustup target add --toolchain 1.100.1 aarch64-unknown-linux-musl aarch64-unknown-linux-gnu \
  && rustc --version && cargo fmt --version && cargo clippy --version
 
 FROM ${SHELL_BASE_IMAGE} AS emacs
@@ -138,7 +138,7 @@ WORKDIR /
 LABEL com.docker.sandboxes.start-docker=true
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
-    RUSTUP_TOOLCHAIN=1.100.0 \
+    RUSTUP_TOOLCHAIN=1.100.1 \
     HOME=/home/agent \
     BASH_ENV=/etc/sandbox-persistent.sh \
     PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
