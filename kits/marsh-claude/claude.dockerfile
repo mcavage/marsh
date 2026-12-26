@@ -43,7 +43,7 @@ RUN case "$TARGETARCH" in \
 # Claude ACP adapter, pinned by package-lock.json. Its Agent SDK carries the
 # matching native Claude Code build, which the adapter drives through
 # claude-cli.sh so the container, not bubblewrap, stays the sandbox.
-FROM dhi.io/node:26-debian13-dev@sha256:35170de8ad8e3c0871c51b3375c08f4b9bdeae18c7c146ab79bbdd983ccb8d8d AS npm
+FROM dhi.io/node:26-debian13-dev@sha256:135c60ce88a4c3cd0087aa67d9b6498ee68130c6b313059a459899e66c3b0872 AS npm
 WORKDIR /opt/marsh/claude-acp
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
