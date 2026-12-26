@@ -23,7 +23,7 @@ USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       docker-ce=5:29.10.2-2 docker-ce-cli=5:29.10.2-2 containerd.io=2.4.4-1 \
-      docker-compose-plugin=5.8.1-5 \
+      docker-compose-plugin=5.8.1-6 \
       xfsprogs util-linux mount iproute2 procps iptables \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/* \
