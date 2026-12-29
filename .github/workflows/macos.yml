@@ -103,7 +103,7 @@ jobs:
       - name: Compiler cache (content-addressed, reusable across source changes)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.21.0
+          version: v0.23.0
       - name: Start sccache server (fall back to uncached rustc if unavailable)
         run: |
           if sccache --start-server || (sleep 2 && sccache --start-server); then
