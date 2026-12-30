@@ -22,7 +22,7 @@ FROM ${SVC_ENGINE_BASE}
 USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      docker-ce=5:29.10.2-2 docker-ce-cli=5:29.10.2-2 containerd.io=2.4.4-1 \
+      docker-ce=5:29.10.2-3 docker-ce-cli=5:29.10.2-2 containerd.io=2.4.4-2 \
       docker-compose-plugin=5.8.1-7 \
       xfsprogs util-linux mount iproute2 procps iptables \
  && apt-get clean \
