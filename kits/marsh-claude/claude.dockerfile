@@ -10,15 +10,15 @@
 # `claude install` to wire the symlink. That second step is a Bun runtime,
 # which aborts under QEMU when cross-building arm64, so the kit fetches
 # the platform binary directly into the layout install.sh would have left.
-FROM dhi.io/node:26-debian13@sha256:2793c73455a6213b1df9d4c665e4b16aadf4bdcbaff5c621008d66b4bd47e03c AS base
+FROM dhi.io/node:26-debian13@sha256:b1ccd655383121a22864503a1955176da45e0c674ccf47e7e9cc4a29bf264860 AS base
 
-FROM dhi.io/debian-base:trixie-dev@sha256:eade19a96d5c7b57bf14771fb552bd35ebb3829671898689e7df5e0b3d322379 AS packages
+FROM dhi.io/debian-base:trixie-dev@sha256:610d4b9ddec0dc7078e2dbcc43ab96945aefcf80f5ca315afeeb195a0e7f3b40 AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
 COPY --from=base /etc/passwd /etc/group /base/etc/
 COPY image-base /tmp/marsh-image-base
 RUN sh /tmp/marsh-image-base/assemble-packages.sh /base /rootfs @kit-vm @userland @devtools ripgrep poppler-utils
 
-FROM dhi.io/debian-base:trixie-dev@sha256:eade19a96d5c7b57bf14771fb552bd35ebb3829671898689e7df5e0b3d322379 AS download
+FROM dhi.io/debian-base:trixie-dev@sha256:610d4b9ddec0dc7078e2dbcc43ab96945aefcf80f5ca315afeeb195a0e7f3b40 AS download
 ARG CLAUDE_VERSION
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
@@ -43,7 +43,7 @@ RUN case "$TARGETARCH" in \
 # Claude ACP adapter, pinned by package-lock.json. Its Agent SDK carries the
 # matching native Claude Code build, which the adapter drives through
 # claude-cli.sh so the container, not bubblewrap, stays the sandbox.
-FROM dhi.io/node:26-debian13-dev@sha256:f5532b97949c9da462b2e3af27ee19d00f31332da17155f5fd7f81d5cd1cb267 AS npm
+FROM dhi.io/node:26-debian13-dev@sha256:65732f5d5eb730ef439b93062e1bcde31b34ac11a2b1e70716573dfdcc971b95 AS npm
 WORKDIR /opt/marsh/claude-acp
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
@@ -53,7 +53,7 @@ COPY --chmod=0755 claude-cli.sh /opt/marsh/claude-acp/claude-cli.sh
 
 # Docker Compose plugin, pinned with a SHA-256 (image-base/docker-compose.sh).
 # The image already has the docker CLI (docker-ce-cli from kit-vm.packages).
-FROM dhi.io/debian-base:trixie-dev@sha256:eade19a96d5c7b57bf14771fb552bd35ebb3829671898689e7df5e0b3d322379 AS compose
+FROM dhi.io/debian-base:trixie-dev@sha256:610d4b9ddec0dc7078e2dbcc43ab96945aefcf80f5ca315afeeb195a0e7f3b40 AS compose
 ARG TARGETARCH
 COPY image-base/docker-compose.sh /tmp/docker-compose.sh
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
