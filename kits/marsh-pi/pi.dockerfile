@@ -6,7 +6,7 @@
 # npm runs only in the Node -dev stage.
 FROM dhi.io/node:26-debian13@sha256:b1ccd655383121a22864503a1955176da45e0c674ccf47e7e9cc4a29bf264860 AS base
 
-FROM dhi.io/debian-base:trixie-dev@sha256:610d4b9ddec0dc7078e2dbcc43ab96945aefcf80f5ca315afeeb195a0e7f3b40 AS packages
+FROM dhi.io/debian-base:trixie-dev@sha256:b93ce81f8faf27f636b83d1e5885072b8c97860d1fd3d3afcb7a900c50e9c840 AS packages
 COPY --from=base /var/lib/dpkg /base/dpkg
 COPY --from=base /etc/passwd /etc/group /base/etc/
 COPY image-base /tmp/marsh-image-base
@@ -14,7 +14,7 @@ RUN sh /tmp/marsh-image-base/assemble-packages.sh /base /rootfs @kit-vm @userlan
 
 # Pi, its MCP Gateway and task-tool extensions, and (for ACP mode, `pi --acp`) the community
 # pi-acp adapter, all pinned by package-lock.json.
-FROM dhi.io/node:26-debian13-dev@sha256:fbc0bce3d04ff9ae11a31c19359d919344a10264ddf2f249c705f51b6398a806 AS npm
+FROM dhi.io/node:26-debian13-dev@sha256:556eb9e431a38e749fe1a7110883bcd1eede3346f9b707e6d8aa11e2b97df6f6 AS npm
 ARG PI_VERSION
 WORKDIR /opt/marsh/pi-gateway
 COPY package.json package-lock.json ./
@@ -30,7 +30,7 @@ COPY --chmod=0644 docker-inference.mjs ./docker-inference.mjs
 
 # Docker Compose plugin, pinned with a SHA-256 (image-base/docker-compose.sh).
 # The image already has the docker CLI (docker-ce-cli from kit-vm.packages).
-FROM dhi.io/debian-base:trixie-dev@sha256:610d4b9ddec0dc7078e2dbcc43ab96945aefcf80f5ca315afeeb195a0e7f3b40 AS compose
+FROM dhi.io/debian-base:trixie-dev@sha256:b93ce81f8faf27f636b83d1e5885072b8c97860d1fd3d3afcb7a900c50e9c840 AS compose
 ARG TARGETARCH
 COPY image-base/docker-compose.sh /tmp/docker-compose.sh
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
